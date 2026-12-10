@@ -182,6 +182,7 @@ export function openApi(baseUrl: string): Json {
             'una ruta que estaba en uno de los cuatro) quiere decir que la ruta volvió a estar activa: si el chat estaba cerrado, se abre.',
             'La ruta se identifica solo por su código (el tracking). Un aviso más viejo que el último aplicado a esa ruta se ignora.',
             'Se contesta 202 al momento y se procesa detrás; acepta un aviso o una lista (hasta 200).',
+            'EN_DESPACHO (10/12): despacho dio salida al pedido. Va con `motorizado: { nombre, telefono }` (obligatorio; si falta o no es válido, 400) y GSGchat le escribe al cliente que su pedido lo tiene el motorizado, con su nombre y número (una vez por pedido; otra si cambia el motorizado, máximo 2; dentro de la ventana de 24 h, o fuera con la plantilla aprobada `aviso_motorizado`). Con otro estado el motorizado se ignora.',
             'En la plataforma, la dirección lleva el nombre de la tienda: `/tienda/<tienda>/api/v1/rutas/estado`.',
           ].join(' '),
           parameters: [{ name: 'x-webhook-secret', in: 'header', required: true, schema: { type: 'string' } }],
@@ -196,6 +197,15 @@ export function openApi(baseUrl: string): Json {
                     ruta: { type: 'string', maxLength: 120, example: 'GSG123456', description: 'El código de ruta: el tracking del pedido (alias: idRuta, codigoRuta, rutaId)' },
                     estado: { type: 'string', maxLength: 60, example: 'INACTIVO', description: 'INACTIVO (cierra el chat), RECHAZADO, ENTREGADO o CANCELADO (no lo cierran: regla de 24 h). Cualquier otro estado (p. ej. EN RUTA) = la ruta volvió a estar activa: abre el chat si estaba cerrado.' },
                     fecha: { type: 'string', format: 'date-time', example: '2026-11-12T15:30:00-05:00', description: 'Cuándo cambió (opcional; por defecto, al recibirlo)' },
+                    motorizado: {
+                      type: 'object',
+                      description: 'Solo con EN_DESPACHO, y ahí obligatorio: quién lleva el pedido (alias: motorizadoNombre y telefonoMotorizado sueltos)',
+                      required: ['nombre', 'telefono'],
+                      properties: {
+                        nombre: { type: 'string', minLength: 1, maxLength: 60, example: 'Kevin', description: 'Una línea, solo letras y signos simples: sin enlaces ni símbolos' },
+                        telefono: { type: 'string', example: '999999999', description: 'Celular de 9 dígitos que empieza en 9 (se acepta con 51 o +51)' },
+                      },
+                    },
                   },
                 },
               },
@@ -395,8 +405,9 @@ export function openApi(baseUrl: string): Json {
       '/chat': {
         post: {
           tags: ['conversaciones'],
-          summary: 'API 4 (POST): recibir un mensaje que escribe un usuario de GSG',
+          summary: 'API 4 (POST): recibir un mensaje que escribe un usuario de GSG (FILTRADA desde el 10/12: responde 403 MENSAJES_GSG_FILTRADOS)',
           description: [
+            'FILTRADA (10/12): con el filtro de mensajes de GSG encendido (de fábrica) responde 403 `MENSAJES_GSG_FILTRADOS` y no sale nada por WhatsApp: GSG manda los datos (API 1, y el motorizado con EN_DESPACHO en POST /rutas/estado) y GSGchat le escribe al cliente. Lo de abajo vale con el filtro apagado.',
             'Un usuario de GSG (p. ej. el motorizado) escribe en el chat de un tracking: GSG manda el tracking, el texto, quien lo escribio y el id que GSG le puso al mensaje. GSGchat lo envia por WhatsApp al numero de ese pedido (el telefono no se manda), lo guarda en el chat firmado como una persona con el usuario y el rol de GSG, y el bot se calla en ese chat hasta que alguien lo reactive.',
             'Con `idExterno`, un reintento de GSG no se manda dos veces: responde 200 con `duplicado: true` y no escribe al cliente. Un mismo `idExterno` con otro tracking responde 409.',
             'Pasa por las mismas guardas de WhatsApp que `POST /mensajes` (ventana de 24 h con la API de Meta, bajas): la respuesta dice si salio (200), si quedo bloqueado (202, con el motivo) o si fallo (502). En 202 y 502 no se apunta el `idExterno`, asi que el mismo mensaje se puede reintentar.',
@@ -435,6 +446,7 @@ export function openApi(baseUrl: string): Json {
           responses: {
             200: json(ref('EnvioOk'), 'Salio por WhatsApp (o ya habia salido: `duplicado: true`)'),
             202: json(ref('EnvioBloqueado'), 'Una guarda lo freno; el motivo dice cual (p. ej. la ventana de 24 h esta cerrada)'),
+            403: error('Filtro de mensajes de GSG encendido (MENSAJES_GSG_FILTRADOS): GSG no le escribe al cliente; manda los datos y GSGchat escribe'),
             400: error('Falta el tracking, el idExterno, el usuario o el texto/media; o el fichero de media no se pudo bajar, pesa mas de 16 MB o no es del tipo que dice'),
             404: error('No hay ningun pedido con ese tracking'),
             409: error('El idExterno ya se uso con otro tracking, o ese mensaje se esta enviando ahora mismo'),
@@ -460,7 +472,7 @@ export function openApi(baseUrl: string): Json {
       '/send-message': {
         post: {
           tags: ['conversaciones'],
-          summary: 'Escribirle al cliente desde GSG (alias de POST /chat: `chat_id` es el tracking)',
+          summary: 'Escribirle al cliente desde GSG (alias de POST /chat: `chat_id` es el tracking; FILTRADA como POST /chat)',
           description: 'Igual que `POST /chat`, con `chat_id` en lugar de `tracking`: mismas guardas, mismo `idExterno` anti-duplicados y mismas respuestas (200, 202, 502).',
           ...permiso('mensajes:enviar'),
           requestBody: { required: true, content: { 'application/json': { schema: {
@@ -476,6 +488,7 @@ export function openApi(baseUrl: string): Json {
           responses: {
             200: json(ref('EnvioOk'), 'Salio por WhatsApp (o ya habia salido: `duplicado: true`)'),
             202: json(ref('EnvioBloqueado'), 'Una guarda lo freno; el motivo dice cual'),
+            403: error('Filtro de mensajes de GSG encendido (MENSAJES_GSG_FILTRADOS): GSG no le escribe al cliente; manda los datos y GSGchat escribe'),
             400: error('Faltan datos'),
             404: error('No hay ningun pedido con ese tracking'),
             409: error('El idExterno ya se uso con otro tracking, o se esta enviando ahora mismo'),

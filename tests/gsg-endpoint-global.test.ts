@@ -19,6 +19,8 @@ const nueva = async (esc: EscenarioEntregas, permisos: string[]) => {
 beforeAll(async () => {
   a = await crearEscenarioEntregas({ confirmarLista: true });
   b = await crearEscenarioEntregas({ confirmarLista: true });
+  // La API 4 se prueba con el filtro de mensajes de GSG apagado (la vuelta atras); el filtro esta en tests/filtro-mensajes-gsg.test.ts.
+  for (const x of [a, b]) await x.entregas.guardarAjustes({ filtroMensajesGsg: false });
   claveA = (await nueva(a, ['entregas:gestionar'])).clave;
   claveB = (await nueva(b, ['entregas:gestionar'])).clave;
   soloLeer = (await nueva(a, ['entregas:leer'])).clave;

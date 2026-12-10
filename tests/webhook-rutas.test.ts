@@ -101,7 +101,8 @@ describe('POST /api/v1/rutas/estado', () => {
       // El primer mensaje del pedido no sale.
       await e.trabajar();
       expect(e.mensajesA(tel)).toHaveLength(0);
-      // Ni escrito a mano por GSG (API 4).
+      // Ni escrito a mano por GSG (API 4, con el filtro de mensajes de GSG apagado: aqui se prueba el cierre de la ruta).
+      await e.entregas.guardarAjustes({ filtroMensajesGsg: false });
       const aMano = await e.api.post<{ ok?: boolean; codigo?: string; error?: string }>('/api/v1/chat', { tracking: 'R-100', texto: 'Hola, soy tu motorizado', idExterno: 'gsg-ruta-1', usuario: { id: 77, nombre: 'Juan', rol: 'motorizado' } });
       expect(aMano.body.ok).not.toBe(true);
       // Y el motivo es la ruta, no otro: el envío quedó frenado con su código.

@@ -43,7 +43,16 @@ export interface PuertaReglaGsg {
   esMotorizado(phone: string): Promise<boolean>;
   atendidoPorPersona?(phone: string, quien?: string): Promise<number>;
   procederCambioUbicacion?(phone: string, quien: string): Promise<ResultadoComandoCambio>;
+  /** Los ajustes de las entregas: de aqui sale si el filtro de mensajes de GSG esta encendido. */
+  ajustes?(): { filtroMensajesGsg?: boolean };
 }
+
+/** Si el filtro de mensajes de GSG esta encendido. Sin entregas todavia, encendido: GSG no escribe. */
+export function filtroMensajesGsgActivo(e: PuertaReglaGsg | null | undefined): boolean {
+  return e?.ajustes?.().filtroMensajesGsg !== false;
+}
+
+export const MOTIVO_FILTRO_GSG = 'GSG no le escribe al cliente: manda los datos y GSGchat es el único que escribe (filtro de mensajes de GSG)';
 
 /** Quién escribió el comando, para el historial del pedido. */
 function quienEscribe(job: SendJob): string {
@@ -67,6 +76,13 @@ export function conReglaGsg(sender: Sender, opts: OpcionesReglaGsg): Sender {
     ...sender,
     async send(job: SendJob): Promise<SendOutcome> {
       const e = opts.entregas();
+      // Filtro de mensajes de GSG (pedido del dueño, 10/12): lo que escribe un
+      // usuario de GSG no sale, venga por la ruta que venga. Va primero: ni
+      // siquiera el comando de cambio de ubicacion pasa por el chat de GSG.
+      if (job.emisor?.tipo === 'gsg' && filtroMensajesGsgActivo(e)) {
+        opts.log?.('filtro de mensajes de GSG: un mensaje escrito desde GSG no sale', { tracking: job.emisor.tracking });
+        return { ok: false, blocked: true, code: 'filtro_gsg', reason: MOTIVO_FILTRO_GSG, deliveryId: -1 };
+      }
       // «proceder cambio de ubicación» (pedido del dueño, 08/11): escrito por
       // una persona en el chat del panel o en el de GSG, no se le manda al
       // cliente: el sistema toma su última ubicación. Lo del cliente nunca
@@ -94,7 +110,7 @@ export function conReglaGsg(sender: Sender, opts: OpcionesReglaGsg): Sender {
         opts.log?.('regla del dueño: un texto del modelo no sale a un cliente en «Solo lo de GSG»', { phone: job.phone });
         return { ok: false, blocked: true, code: 'regla_gsg', reason: 'con «Solo lo de GSG» la IA no le escribe al cliente: solo salen los textos fijos', deliveryId: -1 };
       }
-      if (!job.cierreTrasGracias && e.reglaGsgActiva() && (await e.clienteEnSilencio(job.phone).catch(() => false))) {
+      if (!job.cierreTrasGracias && !job.avisoGsg && e.reglaGsgActiva() && (await e.clienteEnSilencio(job.phone).catch(() => false))) {
         opts.log?.('regla del dueño: tras UBI REGISTRADA (o el cierre) no se le escribe más al cliente', { phone: job.phone, que: (job.text ?? job.interactive?.body ?? job.kind).slice(0, 60) });
         return { ok: true, wamid: `silencio:${randomUUID()}`, deliveryId: -1 };
       }

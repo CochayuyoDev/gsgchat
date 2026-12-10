@@ -511,6 +511,63 @@ Michelin…».
 
 Código: `src/entregas/aviso-cambio.ts`.
 
+## Filtro de mensajes de GSG y aviso del motorizado (10/12)
+
+GSG ya no le escribe al cliente. GSG manda **datos** y GSGchat es el único que redacta y envía los mensajes por
+WhatsApp. Así el motorizado no escribe: solo hace falta que GSG nos dé sus datos cuando el pedido sale.
+
+### El filtro
+
+Es un ajuste de Pedidos GSG, `filtroMensajesGsg`, que viene **encendido** de fábrica. Encendido:
+
+| Puerta | Qué pasa |
+|---|---|
+| API 4: `POST /api/v1/chat` y `POST /api/v1/send-message` | 403 `MENSAJES_GSG_FILTRADOS`, con cualquier clave. No sale nada. |
+| `POST /api/v1/mensajes` con la clave de GSG (la que tiene `entregas:gestionar`) | 403 `MENSAJES_GSG_FILTRADOS`. Las demás claves (Stoky, scripts) siguen igual. |
+| La IA operadora con la clave de GSG | Entra por las mismas rutas con la misma identidad: queda filtrada igual. |
+| Cualquier envío con emisor «gsg» (la última puerta, el emisor) | No sale: `filtro_gsg`. |
+
+- El paquete de permisos de GSG ya no trae `mensajes:enviar`, y «Poner al día» no se lo vuelve a dar.
+- Cada intento filtrado se anota en la actividad (`gsg.mensajeFiltrado`, como mucho uno por minuto y ruta, sin datos
+  del cliente) y se cuenta: `GET /admin/gsg/filtro-mensajes` dice si está encendido, cuántos intentos van y el último.
+- Todo lo demás de GSG sigue igual: la API 1 y la 2, el historial (API 3), el webhook de rutas y lo que GSGchat le
+  reporta a GSG.
+- **Vuelta atrás:** apagar el ajuste (solo un administrador; queda en la actividad como cualquier cambio de ajustes).
+  La API 4 vuelve a funcionar como antes. A la clave hay que volver a darle `mensajes:enviar` a mano.
+- Pausar la suscripción de webhooks que GSG usaba para seguir los mensajes (`mensaje.estado`) es una acción del panel
+  (Webhooks), no de código.
+
+### EN_DESPACHO: el aviso con los datos del motorizado
+
+Cuando despacho de GSG da salida al pedido, GSG manda por el webhook de rutas el estado `EN_DESPACHO` con el motorizado:
+
+```json
+{ "ruta": "GSG-E-231471", "estado": "EN_DESPACHO", "fecha": "2026-12-10T15:30:00-05:00",
+  "motorizado": { "nombre": "Kevin", "telefono": "999999999" } }
+```
+
+Y GSGchat le escribe al cliente (texto editable `avisoMotorizado` en Pedidos GSG → Textos):
+
+> ¡Hola Ana! Tu pedido GSG-E-231471 ya lo tiene el motorizado. Te dejo sus datos: Kevin, número de contacto: +51 999 999 999.
+
+- Solo con `EN_DESPACHO`: GSG solo da datos de los pedidos que están en despacho. Con `EN_DESPACHO` el motorizado es
+  **obligatorio** (400 si falta o no es válido). Con otro estado, si viene, se ignora.
+- Validación (el nombre va tal cual en un WhatsApp): nombre de 1 a 60 caracteres, una línea, sin enlaces ni símbolos;
+  celular de 9 dígitos que empieza en 9 (se acepta con 51 o +51). También se aceptan `motorizadoNombre` y
+  `telefonoMotorizado` sueltos.
+- El motorizado se guarda en el pedido (`datosEnvio.motorizadoNombre` y `telefonoMotorizado`): lo usan el cierre,
+  UBI REGISTRADA y el «cambio de ubicación» tarde.
+- **Una vez por pedido.** El mismo motorizado otra vez no se repite; si GSG cambia de motorizado sale un aviso
+  corregido; como mucho **2** por pedido.
+- Dentro de la **ventana de 24 h** sale como texto. Fuera, solo con la plantilla de Meta `aviso_motorizado` aprobada
+  (`{{1}}` nombre, `{{2}}` pedido, `{{3}}` motorizado, `{{4}}` su número); sin ella no se le escribe y queda anotado por qué.
+- No sale si el número del motorizado es el del cliente, si el pedido ya terminó o si la ruta está inactiva.
+- Sale aunque el cliente ya recibió UBI REGISTRADA: el silencio después de UBI REGISTRADA es para lo automático.
+- Cada intento queda en la bitácora del pedido (salga o no, con el motivo) y el resumen en la del webhook de rutas.
+
+Código: `src/api/v1/filtro-mensajes-gsg.ts`, `src/entregas/regla-gsg.ts` (el emisor), `src/entregas/aviso-motorizado.ts`
+y `leerMotorizado` en `src/rutas-gsg/servicio.ts`. Pruebas: `tests/filtro-mensajes-gsg.test.ts`.
+
 ## Dónde está cada cosa
 
 Para no contar lo mismo en varios sitios:

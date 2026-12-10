@@ -263,6 +263,7 @@ export const ETIQUETAS: Record<string, string> = {
   'entrega.motorizado': 'Asigno o paso un pedido a un motorizado',
   'entrega.prioridad': 'Cambio la prioridad de un pedido',
   'entregas.ajustes': 'Cambio los ajustes o textos de las entregas',
+  'gsg.mensajeFiltrado': 'GSG intentó enviarle un mensaje a un cliente (filtrado)',
   'numeros.confirmarEnvio': 'Confirmo el envio de los numeros del dia',
   'numeros.masa': 'Actuo sobre varios numeros del dia',
   'entrega.crear': 'Creo un pedido a mano',

@@ -33,6 +33,19 @@
  *  - Un chat lo pueden cerrar varias rutas: se abre cuando ya no lo cierra ninguna.
  *  - Un pedido que llega de una ruta que ya esta inactiva entra con el chat cerrado.
  *  - Todo queda en la bitacora (Nuestra API → Webhook de rutas) y en la del pedido.
+ *
+ * EN_DESPACHO con el motorizado (pedido del dueño, 10/12): cuando despacho de
+ * GSG da salida al pedido, el aviso trae al motorizado y GSGchat le escribe al
+ * cliente con su nombre y numero (src/entregas/aviso-motorizado.ts):
+ *
+ *   { "ruta": "GSG123456", "estado": "EN_DESPACHO", "fecha": "…",
+ *     "motorizado": { "nombre": "Kevin", "telefono": "999999999" } }
+ *
+ *  - Con EN_DESPACHO el motorizado es obligatorio (400 si falta o no es valido).
+ *    GSG solo comparte datos de los pedidos que estan en despacho: con otro
+ *    estado, si vienen, se ignoran.
+ *  - EN_DESPACHO es un estado «activa»: si el chat estaba cerrado se abre
+ *    antes de avisar.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
@@ -83,12 +96,20 @@ export function estadoCierra(estado: string): boolean {
 
 const texto = z.union([z.string(), z.number()]).transform((v) => String(v).trim());
 
+/** El estado con el que GSG da salida al pedido (normalizado). */
+export const ESTADO_EN_DESPACHO = 'en despacho';
+
+export const esEnDespacho = (estado: string): boolean => normalizarEstado(estado) === ESTADO_EN_DESPACHO;
+
 /** Un aviso, con los nombres que GSG pueda usar. */
 const avisoCrudo = z
   .object({
     ruta: texto.optional(), idRuta: texto.optional(), codigoRuta: texto.optional(), rutaId: texto.optional(), routeId: texto.optional(), route_id: texto.optional(),
     estado: texto.optional(), status: texto.optional(), state: texto.optional(),
     fecha: texto.optional(), fechaCambio: texto.optional(), fecha_cambio: texto.optional(), changedAt: texto.optional(), timestamp: texto.optional(),
+    motorizado: z.union([texto, z.object({ nombre: texto.optional(), name: texto.optional(), telefono: texto.optional(), celular: texto.optional(), phone: texto.optional() }).passthrough()]).optional(),
+    motorizadoNombre: texto.optional(), nombreMotorizado: texto.optional(),
+    telefonoMotorizado: texto.optional(), motorizadoTelefono: texto.optional(), celularMotorizado: texto.optional(),
   })
   .passthrough();
 
@@ -96,6 +117,33 @@ export interface AvisoRuta {
   ruta: string;
   estado: string;
   fecha: Date;
+  /** Solo con EN_DESPACHO: quien lleva el pedido. */
+  motorizado?: { nombre: string; telefono: string };
+}
+
+/**
+ * El motorizado del aviso, validado: va tal cual en un WhatsApp al cliente.
+ * Nombre de 1 a 60 caracteres, sin saltos de linea, sin enlaces ni simbolos de
+ * formato; celular peruano de 9 digitos que empieza en 9 (se acepta con 51 o +51).
+ */
+export function leerMotorizado(a: z.infer<typeof avisoCrudo>): { motorizado: { nombre: string; telefono: string } } | { error: string; campo: string } {
+  const obj = a.motorizado && typeof a.motorizado === 'object' ? a.motorizado : null;
+  const crudo = (typeof a.motorizado === 'string' ? a.motorizado : obj?.nombre || obj?.name) || a.motorizadoNombre || a.nombreMotorizado || '';
+  // Un salto de linea o un caracter de control no se normaliza: se rechaza (el nombre va tal cual en el WhatsApp).
+  if (/[\u0000-\u001f\u007f\u2028\u2029]/.test(crudo)) return { error: 'El nombre del motorizado va en una sola línea, sin caracteres de control.', campo: 'motorizado.nombre' };
+  const nombre = crudo.replace(/\s+/g, ' ').trim();
+  const telefono = obj?.telefono || obj?.celular || obj?.phone || a.telefonoMotorizado || a.motorizadoTelefono || a.celularMotorizado || '';
+  if (!nombre) return { error: 'Con EN_DESPACHO va el motorizado: { "motorizado": { "nombre": "Kevin", "telefono": "999999999" } }.', campo: 'motorizado.nombre' };
+  if (nombre.length > 60) return { error: 'El nombre del motorizado es demasiado largo (60 caracteres como mucho).', campo: 'motorizado.nombre' };
+  if (/[\u0000-\u001f\u007f*_~`<>{}[\]\\|]/.test(nombre) || /(https?:|www\.|\.(com|pe|net|org)\b|@)/i.test(nombre) || !/\p{L}/u.test(nombre)) {
+    return { error: 'El nombre del motorizado solo lleva letras, espacios y signos simples (sin enlaces ni símbolos).', campo: 'motorizado.nombre' };
+  }
+  if (!telefono) return { error: 'Falta el celular del motorizado (motorizado.telefono): 9 dígitos, por ejemplo "999999999".', campo: 'motorizado.telefono' };
+  if (!/^[\d\s()+-]{9,20}$/.test(telefono)) return { error: 'El celular del motorizado solo lleva dígitos: 9 dígitos que empiezan en 9.', campo: 'motorizado.telefono' };
+  let d = telefono.replace(/\D/g, '');
+  if (d.length === 11 && d.startsWith('51')) d = d.slice(2);
+  if (!/^9\d{8}$/.test(d)) return { error: 'El celular del motorizado no es válido: 9 dígitos que empiezan en 9 (con o sin 51).', campo: 'motorizado.telefono' };
+  return { motorizado: { nombre, telefono: d } };
 }
 
 /** Lee el cuerpo del webhook. Devuelve los avisos o el error en palabras (con el campo). */
@@ -126,6 +174,13 @@ export function leerAvisos(cuerpo: unknown, ahora: Date): { avisos: AvisoRuta[] 
       if (Number.isNaN(n.getTime())) return { error: `La fecha "${fechaTexto}" no se entiende: usa ISO 8601, por ejemplo "2026-11-12T15:30:00-05:00".`, campo: `${donde}fecha` };
       fecha = n;
     }
+    if (esEnDespacho(estado)) {
+      // GSG solo da los datos del motorizado con el pedido en despacho; con otro estado, se ignoran.
+      const m = leerMotorizado(a);
+      if ('error' in m) return { error: m.error, campo: `${donde}${m.campo}` };
+      avisos.push({ ruta, estado, fecha, motorizado: m.motorizado });
+      continue;
+    }
     avisos.push({ ruta, estado, fecha });
   }
   return { avisos };
@@ -149,6 +204,11 @@ const igual = (a: string | null | undefined, b: string | null | undefined) => Bo
 
 export interface DepsRutasGsg {
   repos: Repos;
+  /**
+   * EN_DESPACHO: le avisa al cliente quien lleva su pedido (src/entregas/aviso-motorizado.ts).
+   * Sin ella el motorizado se guarda en el pedido pero no se le escribe.
+   */
+  alDespacho?: (e: Entrega, motorizado: { nombre: string; telefono: string }) => Promise<{ enviado: boolean; sinCambios?: boolean; motivo: string }>;
   ahora?: () => Date;
   log?: (mensaje: string, detalle?: Record<string, unknown>) => void;
 }
@@ -195,6 +255,36 @@ export function crearServicioRutasGsg(deps: DepsRutasGsg): ServicioRutasGsg {
       if (s) limpiarEsperasEnvio(repos.rutas, s.id);
     }
     despertarMotorRutas();
+  }
+
+  /**
+   * EN_DESPACHO: guarda el motorizado en cada pedido de la ruta (lo usan el
+   * cierre, UBI REGISTRADA y el cambio tarde) y le avisa al cliente. Devuelve
+   * el resumen para la bitacora (sin telefonos).
+   */
+  async function alDespacho(pedidos: Entrega[], m: { nombre: string; telefono: string }, prueba: string): Promise<string> {
+    let enviados = 0;
+    let repetidos = 0;
+    const fallos: string[] = [];
+    for (const e of pedidos) {
+      const conMotorizado = { ...(e.datosEnvio ?? {}), motorizadoNombre: m.nombre, telefonoMotorizado: m.telefono };
+      const act = (await repos.entregas.actualizar(e.id, { datosEnvio: conMotorizado }).catch(() => null)) ?? { ...e, datosEnvio: conMotorizado };
+      if (prueba) {
+        await repos.entregas.registrarEvento(e.id, 'nota', `En despacho con el motorizado ${m.nombre}${prueba}: no se le escribe al cliente.`, { rutaGsg: e.datosEnvio?.tracking ?? e.referencia, enDespacho: true }).catch(() => undefined);
+        continue;
+      }
+      if (!deps.alDespacho) continue;
+      const r = await deps.alDespacho(act, m).catch((error: unknown) => ({ enviado: false, motivo: String(error) }) as { enviado: boolean; sinCambios?: boolean; motivo: string });
+      if (r.enviado) enviados++;
+      else if (r.sinCambios) repetidos++;
+      else fallos.push(r.motivo);
+    }
+    if (prueba) return `${pedidos.length} pedido${pedidos.length === 1 ? '' : 's'} con el motorizado guardado; en una prueba no se le escribe al cliente.`;
+    if (!deps.alDespacho) return `${pedidos.length} pedido${pedidos.length === 1 ? '' : 's'} con el motorizado guardado.`;
+    const partes = [`${enviados} aviso${enviados === 1 ? '' : 's'} al cliente`];
+    if (repetidos) partes.push(`${repetidos} ya avisado${repetidos === 1 ? '' : 's'} de este motorizado`);
+    if (fallos.length) partes.push(`${fallos.length} sin enviar (${fallos[0]})`);
+    return `${partes.join(', ')}.`;
   }
 
   async function aplicar(aviso: AvisoRuta, opciones: { prueba?: boolean } = {}): Promise<ResultadoAviso> {
@@ -254,6 +344,11 @@ export function crearServicioRutasGsg(deps: DepsRutasGsg): ServicioRutasGsg {
         const quitados = delTodo.length ? ` Se quitó el cierre de ${delTodo.length} chat${delTodo.length === 1 ? '' : 's'} que un «inactivo» anterior había cerrado${otraRuta}.` : '';
         if (!pedidos.length && !abiertos.length) return { resultado: 'sin_pedidos', detalle: `No cierra el chat (regla de 24 h). ${ruta}: todavía no hay pedidos con esa ruta; el estado queda guardado.`, chats: 0 };
         return { resultado: 'aplicado', detalle: `No cierra el chat (regla de 24 h). ${ruta}: ${pedidos.length} pedido${pedidos.length === 1 ? '' : 's'}.${quitados}`, chats: delTodo.length };
+      }
+      if (aviso.motorizado) {
+        if (!pedidos.length) return { resultado: 'sin_pedidos', detalle: `En despacho. ${ruta}: no hay pedidos con esa ruta; no se le avisó a nadie del motorizado.`, chats: delTodo.length };
+        const despacho = await alDespacho(pedidos, aviso.motorizado, prueba);
+        return { resultado: 'aplicado', detalle: `En despacho con el motorizado ${aviso.motorizado.nombre}. ${ruta}: ${despacho}${delTodo.length ? ` Se abrieron ${delTodo.length} chat${delTodo.length === 1 ? '' : 's'}${otraRuta}.` : ''}`, chats: delTodo.length };
       }
       if (!pedidos.length && !abiertos.length) return { resultado: 'sin_pedidos', detalle: `La ruta volvió a estar activa. ${ruta}: no tenía chats cerrados ni pedidos todavía; el estado queda guardado.`, chats: 0 };
       return { resultado: 'aplicado', detalle: `La ruta volvió a estar activa: abre los chats. ${ruta}: ${delTodo.length} chat${delTodo.length === 1 ? '' : 's'} abierto${delTodo.length === 1 ? '' : 's'}${otraRuta}.`, chats: delTodo.length };

@@ -41,9 +41,11 @@ import { instalarBitacora } from './auth/actividad.js';
 import type { ServicioStickers } from './stickers/stickers.js';
 import { registerStickersRoutes } from './admin/stickers-routes.js';
 import { registerApiV1 } from './api/v1/routes.js';
+import { registerFiltroMensajesGsg } from './api/v1/filtro-mensajes-gsg.js';
 import { registerApiEntregasGsg } from './api/v1/entregas-gsg.js';
 import { crearServicioRutasGsg } from './rutas-gsg/servicio.js';
 import { avisarCambioDePedido } from './entregas/aviso-cambio.js';
+import { avisarMotorizado } from './entregas/aviso-motorizado.js';
 import { registerRutasGsgRoutes } from './rutas-gsg/routes.js';
 import { registerApiConversacionesGsg } from './api/v1/conversaciones-gsg.js';
 import { registerArchivosGsg } from './api/v1/archivos-gsg.js';
@@ -417,6 +419,9 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     entregas,
     conexionGsg: deps.conexionGsg,
   });
+  // Filtro de mensajes de GSG (10/12): GSG manda datos y GSGchat es el unico que
+  // le escribe al cliente. Va antes de las rutas de mensajes. Ver src/api/v1/filtro-mensajes-gsg.ts.
+  registerFiltroMensajesGsg(app, { activo: () => entregas?.ajustes().filtroMensajesGsg !== false, actividad: repos.actividad, log: (m, d) => app.log.warn(d ?? {}, m) });
   // La API publica para otros sistemas (Stoky, GSG, scripts): pocos caminos,
   // nombres estables y un permiso por ruta. Ver src/api/v1.
   await registerApiV1(app, { lineas: deps.lineas, registroClientes: deps.registroClientes, numeroDeSalud: deps.numeroDeSalud, repos, config, settings, sender, queue, wa, politica, webhooks: deps.webhooks, bus: deps.bus, ia, plan: deps.plan, voz, mediaDir, archivos: { publicBase: config.PUBLIC_BASE_URL, secreto: config.TRACKING_SECRET }, fetchImpl: deps.webhooks?.fetchImpl });
@@ -426,7 +431,14 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
   // Los archivos de ese historial (`archivo.url`): enlace firmado, sin clave. Ver src/api/v1/archivos-gsg.ts.
   await registerArchivosGsg(app, { repos, secreto: config.TRACKING_SECRET, mediaDir, wa, registroClientes: deps.registroClientes });
   // El webhook de estados de rutas de GSG: cierra o abre los chats de una ruta. Ver src/rutas-gsg.
-  const rutasGsg = crearServicioRutasGsg({ repos, log: (m, d) => app.log.warn(d ?? {}, m) });
+  const rutasGsg = crearServicioRutasGsg({
+    repos,
+    log: (m, d) => app.log.warn(d ?? {}, m),
+    // EN_DESPACHO con el motorizado: GSGchat le avisa al cliente (src/entregas/aviso-motorizado.ts).
+    alDespacho: entregas
+      ? (e, motorizado) => avisarMotorizado({ repos, sender, ajustes: () => entregas.ajustes(), negocio: () => ajustes?.nombreNegocio() ?? config.businessName }, e, motorizado)
+      : undefined,
+  });
   await registerRutasGsgRoutes(app, { repos, servicio: rutasGsg, publicBase: config.PUBLIC_BASE_URL });
   if (entregas) await registerApiEntregasGsg(app, { entregas, repo: repos.entregas, actividad: repos.actividad, reportados: repos.reportados, rutas: repos.rutas, gsg, rutasGsg, avisarCambio: (antes, despues) => avisarCambioDePedido({ repos, sender }, antes, despues) });
   // Los procesos: sus pantallas, lo que ellas piden y POST /api/v1/procesos/:id/personas. Ver src/procesos.

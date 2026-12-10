@@ -116,6 +116,12 @@ export interface SendJob {
    * algo después del agradecimiento. Es lo único que sale a un cliente en silencio.
    */
   cierreTrasGracias?: boolean;
+  /**
+   * Un aviso que GSG pidio con sus datos (el motorizado al dar salida, ver
+   * src/entregas/aviso-motorizado.ts): sale tambien al cliente que ya recibio
+   * UBI REGISTRADA. No lo escribe GSG: lo redacta GSGchat con sus textos.
+   */
+  avisoGsg?: boolean;
   /** Acuse de una ubicación recibida; queda identificado en el historial real. */
   confirmacionUbicacion?: boolean;
   /** Respuesta a lo que el cliente contesto con el bot callado (ubicacion pedida, boton de entrega): sale igual. */

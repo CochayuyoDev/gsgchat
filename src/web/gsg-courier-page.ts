@@ -9,7 +9,6 @@ const PARA_QUE_API: Record<(typeof PERMISOS_GSG)[number], string> = {
   'entregas:gestionar': 'API 1 y API 2',
   'entregas:leer': 'Consultar pedidos',
   'conversaciones:leer': 'API 3',
-  'mensajes:enviar': 'API 4',
 };
 const PAQUETE_GSG = PERMISOS_GSG.map((p) => ({ permiso: p, api: PARA_QUE_API[p], texto: PERMISOS[p] }));
 
@@ -239,10 +238,11 @@ export function gsgCourierPage(opts: { nombreNegocio: string; disponible: boolea
         <a href="/api/v1/openapi.json" target="_blank" rel="noopener">Ver el OpenAPI</a>
       </section>
       <section class="courier-card" id="api-4" data-na="api4"><h2><span class="api-num">API 4</span> Recibir un mensaje de un usuario de GSG <span class="chip tono-azul sin-punto">POST</span></h2>
+        <p class="aviso"><b>Filtrada (10/12):</b> GSG ya no le escribe al cliente. Con el <b>filtro de mensajes de GSG</b> encendido (viene así de fábrica; se cambia en Pedidos GSG → Ajustes), esta API contesta <b>403 <code>MENSAJES_GSG_FILTRADOS</code></b> y no sale nada por WhatsApp. GSG manda los datos (los pedidos por la API 1 y el motorizado al dar salida por el <a href="/conexion-gsg">webhook de rutas</a> con <code>EN_DESPACHO</code>) y GSGchat le escribe al cliente.</p>
         <p>Cuando un usuario de GSG (por ejemplo el motorizado) escribe en el chat de un tracking, GSG nos lo manda con un <b>POST</b>. GSGchat lo envía por WhatsApp al número de ese pedido, lo guarda en el chat firmado como una persona (con el usuario y el rol de GSG) y <b>el bot se calla</b> en ese chat hasta que alguien lo reactive con «Reactivar bot». Lo que escriba el equipo desde GSGchat sale por el mismo chat, así que se ve en los dos sistemas.</p>
         <label for="courier-url-4">Mandar el mensaje con POST</label><input id="courier-url-4" readonly>
         <div class="courier-actions"><button class="btn" id="courier-copiar-url-4" type="button">Copiar dirección</button></div>
-        <p>Misma clave que las otras APIs, con el permiso <code>mensajes:enviar</code> (las claves nuevas ya lo traen; a una creada antes se le añade en Claves con «Poner al día», sin cambiar la clave). Pasa por las mismas reglas de WhatsApp que el resto de GSGchat. Ejemplo de cuerpo:</p>
+        <p>Pide el permiso <code>mensajes:enviar</code>, que ya no va en el paquete de GSG: si se vuelve a abrir (filtro apagado), hay que dárselo a la clave a mano en Claves. Pasa por las mismas reglas de WhatsApp que el resto de GSGchat. Ejemplo de cuerpo:</p>
         <pre class="api-json">${escapeHtml(JSON.stringify(EJEMPLO_MENSAJE, null, 2))}</pre>
         <p><b>Sin duplicados:</b> el <code>idExterno</code> es el id que GSG le pone al mensaje. Si GSG no recibe la respuesta y reintenta con el mismo <code>idExterno</code>, GSGchat contesta 200 con <code>duplicado: true</code> y no vuelve a escribirle al cliente.</p>
         <div class="courier-scroll"><table><thead><tr><th>Campo</th><th>Obligatorio</th><th>Detalle</th></tr></thead><tbody>${CAMPOS_MENSAJE.map(([json, obligatorio, detalle]) => `<tr><td><code>${escapeHtml(json)}</code></td><td>${escapeHtml(obligatorio)}</td><td>${escapeHtml(detalle)}</td></tr>`).join('')}</tbody></table></div>

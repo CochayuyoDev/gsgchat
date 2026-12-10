@@ -41,13 +41,15 @@ export function tienePermiso(permisos: readonly string[] | undefined, permiso: P
 }
 
 /**
- * Lo que necesita la clave de GSG para sus cuatro APIs (ver la pantalla GSG
- * Courier): API 1 y API 2 piden entregas:gestionar, la consulta de pedidos
- * entregas:leer, la API 3 conversaciones:leer y la API 4 mensajes:enviar.
+ * Lo que necesita la clave de GSG (ver la pantalla GSG Courier): API 1 y API 2
+ * piden entregas:gestionar, la consulta de pedidos entregas:leer y la API 3
+ * conversaciones:leer. La API 4 (mensajes:enviar) ya no va en el paquete: GSG
+ * no le escribe al cliente, manda datos y GSGchat escribe (filtro de mensajes
+ * de GSG, 10/12; ver src/api/v1/filtro-mensajes-gsg.ts).
  * Cuando una API nueva pida otro permiso, se anade aqui y las claves de
  * antes lo reciben con «Poner al dia», sin cambiar la clave.
  */
-export const PERMISOS_GSG = ['entregas:gestionar', 'entregas:leer', 'conversaciones:leer', 'mensajes:enviar'] as const satisfies readonly Permiso[];
+export const PERMISOS_GSG = ['entregas:gestionar', 'entregas:leer', 'conversaciones:leer'] as const satisfies readonly Permiso[];
 
 /** Los permisos del paquete de GSG que le faltan a una clave ('*' ya lo tiene todo). */
 export function permisosGsgQueFaltan(permisos: readonly string[]): Permiso[] {
