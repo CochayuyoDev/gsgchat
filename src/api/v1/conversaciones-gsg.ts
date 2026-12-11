@@ -33,6 +33,8 @@ import { trackingDeEntrega } from '../../entregas/repo.js';
 import { ETIQUETAS_DEL_SISTEMA, ETIQUETA_NO_LLEGO_RETIRADA, nombreDeEtiqueta } from '../../archive/clasificar.js';
 import { catalogoVigente, numeroNormalizado } from '../../chat/etiquetar.js';
 import { camposDeEntrega, entregasDelHilo, noSalioPorWhatsapp } from './entrega-mensajes.js';
+import type { FiltroMensajesGsg } from './filtro-mensajes-gsg.js';
+import { esComandoCambioUbicacion } from '../../entregas/comando-cambio-ubicacion.js';
 
 export interface ApiConversacionesGsgDeps {
   repos: Repos;
@@ -56,6 +58,11 @@ export interface ApiConversacionesGsgDeps {
    */
   lineas?: import('../../whatsapp/lineas.js').ServicioLineas;
   registroClientes?: Pick<import('../../whatsapp/registro.js').RegistroClientes, 'conectada'>;
+  /**
+   * El filtro de mensajes de GSG: encendido, lo que GSG escribe no sale, se
+   * queda en la bandeja para que una persona lo envie. Ver filtro-mensajes-gsg.ts.
+   */
+  filtro?: Pick<FiltroMensajesGsg, 'activo' | 'retener' | 'respuesta'>;
 }
 
 /** Un token del chat embebido solo abre la conversacion para la que se emitio. */
@@ -244,6 +251,29 @@ export async function registerApiConversacionesGsg(app: FastifyInstance, deps: A
       }
       return { ok: true, estado: 'enviado', duplicado: true, mensajeId: previo.wamid };
     }
+    // Filtro de mensajes de GSG (11/12): GSG no le escribe al cliente. Lo que
+    // manda se queda en la bandeja y una persona de GSGchat lo envia. El
+    // comando «proceder cambio de ubicación» no es un mensaje al cliente: sigue.
+    const esComando = Boolean(b.texto && !b.media && esComandoCambioUbicacion(b.texto));
+    if (deps.filtro?.activo() && !esComando) {
+      const u = request.usuario;
+      const r = await deps.filtro.retener(
+        {
+          ruta: request.routeOptions?.url ?? '/api/v1/chat',
+          idExterno: b.idExterno,
+          tracking,
+          phone: entrega.phone,
+          texto: b.texto ?? null,
+          media: b.media ?? null,
+          autor: { id: b.usuario.id, nombre: b.usuario.nombre ?? null, rol: b.usuario.rol ?? null },
+          clave: u?.porToken ? u.nombre : null,
+        },
+        request,
+      );
+      if (!r.ok) return reply.code(r.status).send(r.cuerpo);
+      const resp = deps.filtro.respuesta(r);
+      return reply.code(resp.codigo).send(resp.cuerpo);
+    }
     if (enCurso.has(b.idExterno)) {
       return reply.code(409).send({ ok: false, codigo: 'EN_CURSO', error: 'ese mensaje se esta enviando ahora mismo: vuelve a intentarlo en unos segundos' });
     }
@@ -301,6 +331,6 @@ export async function registerApiConversacionesGsg(app: FastifyInstance, deps: A
       enCurso.delete(b.idExterno);
     }
   };
-  app.post('/api/v1/chat', { bodyLimit: LIMITE_CUERPO_CON_ARCHIVO, config: { permiso: 'mensajes:enviar' } }, escribirChat);
-  app.post('/api/v1/send-message', { bodyLimit: LIMITE_CUERPO_CON_ARCHIVO, config: { permiso: 'mensajes:enviar' } }, escribirChat);
+  app.post('/api/v1/chat', { bodyLimit: LIMITE_CUERPO_CON_ARCHIVO, config: { permiso: 'mensajes:enviar', permisoAlterno: 'entregas:gestionar' } }, escribirChat);
+  app.post('/api/v1/send-message', { bodyLimit: LIMITE_CUERPO_CON_ARCHIVO, config: { permiso: 'mensajes:enviar', permisoAlterno: 'entregas:gestionar' } }, escribirChat);
 }

@@ -114,6 +114,7 @@ export const MENU_GSG: ItemMenu[] = [
   { id: 'inicio', seccion: 'Operación', etiqueta: 'Inicio', href: '/panel#inicio', icono: 'inicio', descripcion: 'Conexiones, pedidos y casos que necesitan atención.' },
   { id: 'hoy', seccion: 'Operación', etiqueta: 'Pedidos GSG', href: '/hoy', icono: 'plantilla', descripcion: 'Pedidos, solicitudes de ubicación y ajustes de mensajes.' },
   { id: 'chats', seccion: 'Operación', etiqueta: 'Chats', href: '/chat', icono: 'chat', descripcion: 'Conversaciones de WhatsApp y atención humana.' },
+  { id: 'mensajes-gsg', seccion: 'Operación', etiqueta: 'Mensajes de GSG', href: '/mensajes-gsg', icono: 'chat', descripcion: 'Lo que GSG manda para un cliente no sale solo: revísalo y envíalo tú.' },
   { id: 'historial', seccion: 'Operación', etiqueta: 'Historial y errores', href: '/panel#historial', icono: 'historial', descripcion: 'Recepciones de la API de GSG y actividad del equipo.' },
   { id: 'conexion', seccion: 'Configuración', etiqueta: 'Conexión WhatsApp', href: '/setup', icono: 'enchufe', descripcion: 'Vinculación y estado del número de WhatsApp.' },
   { id: 'gsg-courier', seccion: 'Configuración', etiqueta: 'Conexión con GSG', href: '/conexion-gsg', icono: 'enchufe', descripcion: 'Conexión y reportes de pedidos a GSG.', soloAdmin: true },
@@ -915,6 +916,15 @@ const JS = String.raw`
   };
   if (location.pathname !== '/chat') window.sondearPanel(globoChats, 60000, true);
 
+  /* el globo de Mensajes de GSG: lo que GSG mando y espera a que alguien lo envie */
+  function globoMensajesGsg() {
+    return window.leerPanel('/admin/gsg/filtro-mensajes').then(function (d) {
+      var b = document.getElementById('s-badge-mensajes-gsg');
+      if (b && d) b.textContent = d.pendientes > 0 ? String(d.pendientes) : '';
+    }).catch(function () {});
+  }
+  if (document.getElementById('s-badge-mensajes-gsg')) window.sondearPanel(globoMensajesGsg, 60000, true);
+
   /* avisos: lo que espera a una persona, en todas las pantallas */
   var avisosBox = document.getElementById('s-avisos');
   document.getElementById('s-avisos-boton').onclick = function (ev) { ev.stopPropagation(); avisosBox.classList.toggle('abierto'); };
@@ -1263,7 +1273,7 @@ export interface ShellOpts {
 
 function itemHtml(item: ItemMenu, sub: boolean): string {
   const buscar = escapeHtml(`${item.etiqueta} ${item.descripcion}`.toLowerCase());
-  const badge = item.id === 'chats' ? '<span class="s-badge" id="s-badge-chats"></span>' : '';
+  const badge = item.id === 'chats' ? '<span class="s-badge" id="s-badge-chats"></span>' : item.id === 'mensajes-gsg' ? '<span class="s-badge" id="s-badge-mensajes-gsg"></span>' : '';
   return `<a class="s-item${sub ? ' sub' : ''}" data-ir="${item.href}" data-buscar="${buscar}"${item.soloAdmin ? ' data-solo-admin="1"' : ''}${item.soloSuper ? ' data-solo-super="1"' : ''}${item.avanzado ? ' data-avanzado="1"' : ''} title="${escapeHtml(item.descripcion)}">${icono(item.icono)}<span class="s-txt">${escapeHtml(item.etiqueta)}</span>${badge}</a>`;
 }
 

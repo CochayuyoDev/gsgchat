@@ -113,10 +113,13 @@ export function rechazoSinClave(headers: Cabeceras): RechazoRecepcion {
  * la base de su tienda. Nunca se usa cookie, Referer, slug ni una tienda
  * enviada en el cuerpo para decidir el destino.
  */
+type PermisoGsg = 'entregas:gestionar' | 'entregas:leer' | 'conversaciones:leer' | 'mensajes:enviar';
+
 export async function tiendaDeClaveGsg(
   plataforma: Pick<Plataforma, 'directorio' | 'tiendaPorSlug' | 'consultarClaveGsg'>,
   headers: Parameters<typeof claveDeCabeceras>[0],
-  permiso: 'entregas:gestionar' | 'entregas:leer' | 'conversaciones:leer' | 'mensajes:enviar' = 'entregas:gestionar',
+  /** El permiso que pide la ruta; con una lista, basta con uno de ellos (la tienda mira el resto). */
+  permiso: PermisoGsg | readonly PermisoGsg[] = 'entregas:gestionar',
 ): Promise<{ tienda: TiendaViva } | { rechazo: RechazoRecepcion }> {
   const clave = claveDeCabeceras(headers);
   if (!clave) return { rechazo: rechazoSinClave(headers) };
@@ -145,9 +148,10 @@ export async function tiendaDeClaveGsg(
     if (!una) return { rechazo: revocada ? RECHAZOS.revocada() : RECHAZOS.invalida() };
     if (!una.activa) return { rechazo: RECHAZOS.suspendida() };
     if (!una.tienda) return { rechazo: RECHAZOS.invalida() };
-    if (!tienePermiso(una.permisos, permiso)) {
+    const pedidos: readonly PermisoGsg[] = typeof permiso === 'string' ? [permiso] : permiso;
+    if (!pedidos.some((p) => tienePermiso(una.permisos, p))) {
       const rechazo = RECHAZOS.sinPermiso();
-      rechazo.cuerpo = cuerpoError('SIN_PERMISO', `La clave es válida pero no tiene el permiso «${permiso}» para esta operación.`);
+      rechazo.cuerpo = cuerpoError('SIN_PERMISO', `La clave es válida pero no tiene el permiso «${pedidos[0]}» para esta operación.`);
       return { rechazo };
     }
     return { tienda: una.tienda };

@@ -1,4 +1,5 @@
 import { cuentasPage } from './cuentas-page.js';
+import { mensajesGsgPage } from './mensajes-gsg-page.js';
 /**
  * Rutas de la interfaz web: las paginas y los endpoints que consumen.
  *
@@ -319,6 +320,12 @@ export async function registerWebRoutes(app: FastifyInstance, deps: WebDeps): Pr
   });
 
   app.get('/mapa', async (_request, reply) => reply.redirect('/hoy'));
+
+  // La bandeja de mensajes de GSG: lo que GSG manda para un cliente y una persona envia. Ver src/api/v1/filtro-mensajes-gsg.ts.
+  app.get('/mensajes-gsg', async (_request, reply) => {
+    const page = html(mensajesGsgPage({ nombreNegocio: negocio() }));
+    return reply.type(page.type).header('cache-control', 'no-store').send(page.body);
+  });
 
 
 

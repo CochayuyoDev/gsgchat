@@ -1,8 +1,10 @@
 /**
  * Webhook de estados de rutas (pedido de GSG, 12/11).
  *
- * El sistema de rutas de GSG avisa cuando una ruta cambia de estado. GSG manda
- * solo CUATRO estados (acuerdo con GSG, 12/11), y un quinto caso:
+ * El sistema de rutas de GSG avisa cuando una ruta cambia de estado. Se
+ * acordaron CUATRO estados (12/11), y un quinto caso. Ojo (Luis, 11/12): ese
+ * envio nunca se construyo del lado de GSG; lo construyen ahora, completo, con
+ * los cuatro + EN_DESPACHO + SALIDA_ANULADA (ver abajo).
  *
  *   - INACTIVO: los chats de los clientes de esa ruta se CIERRAN. El emisor
  *     (src/outbound/sender.ts) no deja salir NINGUN mensaje a un chat cerrado,
@@ -46,6 +48,17 @@
  *    estado, si vienen, se ignoran.
  *  - EN_DESPACHO es un estado «activa»: si el chat estaba cerrado se abre
  *    antes de avisar.
+ *  - En GSG es el «Check salida» (despacho registra la salida hacia el
+ *    motorizado), no un estado de su tracking. EN RUTA lo marca el motorizado
+ *    mas tarde y no se usa para avisar.
+ *
+ * SALIDA_ANULADA (acuerdo con Luis, 11/12): despacho anulo el «Check salida».
+ * Se quita el motorizado del pedido y se anota; al cliente no se le escribe.
+ * La siguiente salida le vuelve a avisar. Es un estado «activa» (no cierra).
+ *
+ * Listas (11/12): el «Check salida» manda hasta 100 rutas en una llamada. Lo
+ * que se lee se procesa y lo mal escrito vuelve en `rechazados` (202); solo si
+ * no se lee ninguno es un 400.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
@@ -62,7 +75,7 @@ export const ESTADOS_QUE_CIERRAN = ['inactivo', 'inactiva'] as const;
 export const ESTADOS_FINALES = ['rechazado', 'rechazada', 'entregado', 'entregada', 'cancelado', 'cancelada'] as const;
 
 /** Los cuatro estados que manda GSG, como los escribe GSG. */
-export const ESTADOS_GSG = ['INACTIVO', 'RECHAZADO', 'ENTREGADO', 'CANCELADO'] as const;
+export const ESTADOS_GSG = ['INACTIVO', 'RECHAZADO', 'ENTREGADO', 'CANCELADO', 'EN_DESPACHO', 'SALIDA_ANULADA'] as const;
 
 /**
  * Que hace un estado: `cierra` (INACTIVO), `final` (RECHAZADO, ENTREGADO,
@@ -100,6 +113,19 @@ const texto = z.union([z.string(), z.number()]).transform((v) => String(v).trim(
 export const ESTADO_EN_DESPACHO = 'en despacho';
 
 export const esEnDespacho = (estado: string): boolean => normalizarEstado(estado) === ESTADO_EN_DESPACHO;
+
+/** Despacho de GSG anulo el «Check salida» (acuerdo con Luis, 11/12). */
+export const ESTADO_SALIDA_ANULADA = 'salida anulada';
+
+export const esSalidaAnulada = (estado: string): boolean => normalizarEstado(estado) === ESTADO_SALIDA_ANULADA;
+
+/** Un aviso de una lista que no se pudo leer: el resto de la lista se procesa igual. */
+export interface AvisoRechazado {
+  indice: number;
+  ruta: string | null;
+  campo: string;
+  error: string;
+}
 
 /** Un aviso, con los nombres que GSG pueda usar. */
 const avisoCrudo = z
@@ -146,44 +172,76 @@ export function leerMotorizado(a: z.infer<typeof avisoCrudo>): { motorizado: { n
   return { motorizado: { nombre, telefono: d } };
 }
 
-/** Lee el cuerpo del webhook. Devuelve los avisos o el error en palabras (con el campo). */
-export function leerAvisos(cuerpo: unknown, ahora: Date): { avisos: AvisoRuta[] } | { error: string; campo: string } {
-  const lista = Array.isArray(cuerpo) ? cuerpo : cuerpo && typeof cuerpo === 'object' && Array.isArray((cuerpo as { avisos?: unknown }).avisos) ? (cuerpo as { avisos: unknown[] }).avisos : [cuerpo];
+/** La ruta de un aviso crudo, aunque el aviso no se pueda leer (para decir cual fallo). */
+function rutaDeCrudo(crudo: unknown): string | null {
+  if (!crudo || typeof crudo !== 'object' || Array.isArray(crudo)) return null;
+  const a = crudo as Record<string, unknown>;
+  const v = a.ruta ?? a.idRuta ?? a.codigoRuta ?? a.rutaId ?? a.routeId ?? a.route_id;
+  return typeof v === 'string' || typeof v === 'number' ? String(v).trim().slice(0, 120) || null : null;
+}
+
+/**
+ * Lee el cuerpo del webhook. Devuelve los avisos o el error en palabras (con el campo).
+ *
+ * Una LISTA no es todo o nada (el «Check salida» de GSG confirma hasta 100
+ * rutas de una vez, 11/12): los avisos que se leen se procesan y los que no
+ * vuelven en `rechazados` con su posicion, su ruta y el motivo. Solo si
+ * ninguno se puede leer la llamada entera es un error (400). Un aviso suelto
+ * mal escrito sigue siendo un 400.
+ */
+export function leerAvisos(cuerpo: unknown, ahora: Date): { avisos: AvisoRuta[]; rechazados: AvisoRechazado[] } | { error: string; campo: string } {
+  const esLista = Array.isArray(cuerpo) || Boolean(cuerpo && typeof cuerpo === 'object' && Array.isArray((cuerpo as { avisos?: unknown }).avisos));
+  const lista: unknown[] = Array.isArray(cuerpo) ? cuerpo : esLista ? (cuerpo as { avisos: unknown[] }).avisos : [cuerpo];
   if (!lista.length) return { error: 'No llegó ningún aviso: manda { "ruta", "estado", "fecha" }.', campo: 'cuerpo' };
   if (lista.length > 200) return { error: 'Como mucho 200 avisos por llamada.', campo: 'cuerpo' };
   const avisos: AvisoRuta[] = [];
+  const rechazados: AvisoRechazado[] = [];
+  let primerError: { error: string; campo: string } | null = null;
   for (const [i, crudo] of lista.entries()) {
-    const donde = lista.length > 1 ? `avisos[${i}].` : '';
-    if (!crudo || typeof crudo !== 'object' || Array.isArray(crudo)) return { error: 'Cada aviso es un objeto JSON: { "ruta", "estado", "fecha" }.', campo: `${donde}cuerpo` };
-    const r = avisoCrudo.safeParse(crudo);
-    if (!r.success) {
-      const x = r.error.issues[0];
-      return { error: `El aviso no se entiende: ${x?.path.join('.') || 'cuerpo'}: ${x?.message ?? 'formato no válido'}.`, campo: `${donde}${x?.path.join('.') || 'cuerpo'}` };
-    }
-    const a = r.data;
-    const ruta = a.ruta || a.idRuta || a.codigoRuta || a.rutaId || a.routeId || a.route_id || '';
-    const estado = a.estado || a.status || a.state || '';
-    const fechaTexto = a.fecha || a.fechaCambio || a.fecha_cambio || a.changedAt || a.timestamp || '';
-    if (!estado) return { error: 'Falta el estado nuevo de la ruta (campo "estado"): INACTIVO, RECHAZADO, ENTREGADO o CANCELADO (o el estado nuevo si la ruta volvió a estar activa, p. ej. "EN RUTA").', campo: `${donde}estado` };
-    if (estado.length > 60) return { error: 'El estado es demasiado largo (60 caracteres como mucho).', campo: `${donde}estado` };
-    if (!ruta) return { error: 'Falta el código de ruta (campo "ruta"): el tracking del pedido, por ejemplo "GSG123456".', campo: `${donde}ruta` };
-    if (ruta.length > 120) return { error: 'El código de la ruta es demasiado largo (120 caracteres como mucho).', campo: `${donde}ruta` };
-    let fecha = ahora;
-    if (fechaTexto) {
-      const n = /^\d{10,13}$/.test(fechaTexto) ? new Date(fechaTexto.length === 10 ? Number(fechaTexto) * 1000 : Number(fechaTexto)) : new Date(fechaTexto);
-      if (Number.isNaN(n.getTime())) return { error: `La fecha "${fechaTexto}" no se entiende: usa ISO 8601, por ejemplo "2026-11-12T15:30:00-05:00".`, campo: `${donde}fecha` };
-      fecha = n;
-    }
-    if (esEnDespacho(estado)) {
-      // GSG solo da los datos del motorizado con el pedido en despacho; con otro estado, se ignoran.
-      const m = leerMotorizado(a);
-      if ('error' in m) return { error: m.error, campo: `${donde}${m.campo}` };
-      avisos.push({ ruta, estado, fecha, motorizado: m.motorizado });
+    const r = leerUnAviso(crudo, ahora, esLista ? `avisos[${i}].` : '');
+    if (!('error' in r)) {
+      avisos.push(r);
       continue;
     }
-    avisos.push({ ruta, estado, fecha });
+    if (!esLista) return r;
+    primerError ??= r;
+    rechazados.push({ indice: i, ruta: rutaDeCrudo(crudo), campo: r.campo, error: r.error });
   }
-  return { avisos };
+  if (!avisos.length && primerError) {
+    return { error: rechazados.length > 1 ? `Ningún aviso de la lista se pudo leer. El primero: ${primerError.error}` : primerError.error, campo: primerError.campo };
+  }
+  return { avisos, rechazados };
+}
+
+/** Lee un aviso suelto. `donde` antepone la posicion en la lista al campo del error. */
+function leerUnAviso(crudo: unknown, ahora: Date, donde: string): AvisoRuta | { error: string; campo: string } {
+  if (!crudo || typeof crudo !== 'object' || Array.isArray(crudo)) return { error: 'Cada aviso es un objeto JSON: { "ruta", "estado", "fecha" }.', campo: `${donde}cuerpo` };
+  const r = avisoCrudo.safeParse(crudo);
+  if (!r.success) {
+    const x = r.error.issues[0];
+    return { error: `El aviso no se entiende: ${x?.path.join('.') || 'cuerpo'}: ${x?.message ?? 'formato no válido'}.`, campo: `${donde}${x?.path.join('.') || 'cuerpo'}` };
+  }
+  const a = r.data;
+  const ruta = a.ruta || a.idRuta || a.codigoRuta || a.rutaId || a.routeId || a.route_id || '';
+  const estado = a.estado || a.status || a.state || '';
+  const fechaTexto = a.fecha || a.fechaCambio || a.fecha_cambio || a.changedAt || a.timestamp || '';
+  if (!estado) return { error: 'Falta el estado nuevo de la ruta (campo "estado"): INACTIVO, RECHAZADO, ENTREGADO o CANCELADO (o el estado nuevo si la ruta volvió a estar activa, p. ej. "EN RUTA").', campo: `${donde}estado` };
+  if (estado.length > 60) return { error: 'El estado es demasiado largo (60 caracteres como mucho).', campo: `${donde}estado` };
+  if (!ruta) return { error: 'Falta el código de ruta (campo "ruta"): el tracking del pedido, por ejemplo "GSG123456".', campo: `${donde}ruta` };
+  if (ruta.length > 120) return { error: 'El código de la ruta es demasiado largo (120 caracteres como mucho).', campo: `${donde}ruta` };
+  let fecha = ahora;
+  if (fechaTexto) {
+    const n = /^\d{10,13}$/.test(fechaTexto) ? new Date(fechaTexto.length === 10 ? Number(fechaTexto) * 1000 : Number(fechaTexto)) : new Date(fechaTexto);
+    if (Number.isNaN(n.getTime())) return { error: `La fecha "${fechaTexto}" no se entiende: usa ISO 8601, por ejemplo "2026-11-12T15:30:00-05:00".`, campo: `${donde}fecha` };
+    fecha = n;
+  }
+  if (esEnDespacho(estado)) {
+    // GSG solo da los datos del motorizado con el pedido en despacho; con otro estado, se ignoran.
+    const m = leerMotorizado(a);
+    if ('error' in m) return { error: m.error, campo: `${donde}${m.campo}` };
+    return { ruta, estado, fecha, motorizado: m.motorizado };
+  }
+  return { ruta, estado, fecha };
 }
 
 /** La huella del secreto (lo unico que se guarda). */
@@ -287,6 +345,35 @@ export function crearServicioRutasGsg(deps: DepsRutasGsg): ServicioRutasGsg {
     return `${partes.join(', ')}.`;
   }
 
+  /**
+   * SALIDA_ANULADA: despacho anulo el «Check salida». Se quita el motorizado de
+   * cada pedido de la ruta y se anota; al cliente no se le escribe (decision del
+   * dueño, 11/12: GSG suele volver a dar salida al rato). La siguiente salida le
+   * vuelve a avisar del motorizado (src/entregas/aviso-motorizado.ts cuenta los
+   * avisos desde la ultima anulacion). Devuelve el resumen para la bitacora.
+   */
+  async function anularSalida(pedidos: Entrega[], ruta: string, prueba: string): Promise<string> {
+    let quitados = 0;
+    for (const e of pedidos) {
+      const { motorizadoNombre, telefonoMotorizado, ...resto } = (e.datosEnvio ?? {}) as Record<string, unknown> & { motorizadoNombre?: unknown; telefonoMotorizado?: unknown };
+      const tenia = Boolean(motorizadoNombre || telefonoMotorizado);
+      if (tenia) {
+        quitados++;
+        await repos.entregas.actualizar(e.id, { datosEnvio: resto as Entrega['datosEnvio'] }).catch(() => null);
+      }
+      const quien = typeof motorizadoNombre === 'string' && motorizadoNombre ? ` (${motorizadoNombre})` : '';
+      await repos.entregas
+        .registrarEvento(
+          e.id,
+          'nota',
+          `Despacho de GSG anuló la salida de la ruta ${ruta}${tenia ? `: se quitó el motorizado${quien}` : ''}. Al cliente no se le escribe; cuando vuelva a salir, se le avisa del motorizado otra vez.${prueba}`,
+          { rutaGsg: ruta, salidaAnulada: true, ...(tenia ? { motorizadoAnterior: motorizadoNombre ?? null } : {}) },
+        )
+        .catch(() => undefined);
+    }
+    return `${pedidos.length} pedido${pedidos.length === 1 ? '' : 's'}, ${quitados} con el motorizado quitado; al cliente no se le escribe.`;
+  }
+
   async function aplicar(aviso: AvisoRuta, opciones: { prueba?: boolean } = {}): Promise<ResultadoAviso> {
     try {
       const efecto = efectoDeEstado(aviso.estado);
@@ -344,6 +431,11 @@ export function crearServicioRutasGsg(deps: DepsRutasGsg): ServicioRutasGsg {
         const quitados = delTodo.length ? ` Se quitó el cierre de ${delTodo.length} chat${delTodo.length === 1 ? '' : 's'} que un «inactivo» anterior había cerrado${otraRuta}.` : '';
         if (!pedidos.length && !abiertos.length) return { resultado: 'sin_pedidos', detalle: `No cierra el chat (regla de 24 h). ${ruta}: todavía no hay pedidos con esa ruta; el estado queda guardado.`, chats: 0 };
         return { resultado: 'aplicado', detalle: `No cierra el chat (regla de 24 h). ${ruta}: ${pedidos.length} pedido${pedidos.length === 1 ? '' : 's'}.${quitados}`, chats: delTodo.length };
+      }
+      if (esSalidaAnulada(aviso.estado)) {
+        if (!pedidos.length) return { resultado: 'sin_pedidos', detalle: `Salida anulada. ${ruta}: no hay pedidos con esa ruta; el estado queda guardado.`, chats: delTodo.length };
+        const anulada = await anularSalida(pedidos, ruta, prueba);
+        return { resultado: 'aplicado', detalle: `Salida anulada. ${ruta}: ${anulada}${delTodo.length ? ` Se abrieron ${delTodo.length} chat${delTodo.length === 1 ? '' : 's'}${otraRuta}.` : ''}`, chats: delTodo.length };
       }
       if (aviso.motorizado) {
         if (!pedidos.length) return { resultado: 'sin_pedidos', detalle: `En despacho. ${ruta}: no hay pedidos con esa ruta; no se le avisó a nadie del motorizado.`, chats: delTodo.length };

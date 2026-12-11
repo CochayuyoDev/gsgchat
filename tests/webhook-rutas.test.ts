@@ -57,7 +57,7 @@ describe('estados que cierran', () => {
   it('lee el aviso con sus alias y explica lo que falta', () => {
     const ahora = new Date('2026-11-12T15:00:00Z');
     const r = leerAvisos({ idRuta: 'R-9', status: 'Finalizada', changedAt: '2026-11-12T10:00:00-05:00' }, ahora);
-    expect(r).toEqual({ avisos: [{ ruta: 'R-9', estado: 'Finalizada', fecha: new Date('2026-11-12T15:00:00Z') }] });
+    expect(r).toEqual({ avisos: [{ ruta: 'R-9', estado: 'Finalizada', fecha: new Date('2026-11-12T15:00:00Z') }], rechazados: [] });
     expect(leerAvisos({ ruta: 'R-9' }, ahora)).toMatchObject({ campo: 'estado' });
     expect(leerAvisos({ estado: 'INACTIVA' }, ahora)).toMatchObject({ campo: 'ruta' });
     // Solo el código de ruta identifica la ruta: los trackings sueltos no bastan.

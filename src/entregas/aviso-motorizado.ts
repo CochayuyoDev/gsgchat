@@ -17,6 +17,9 @@
  *    `avisoMotorizado`). Fuera, solo con la plantilla de Meta
  *    PLANTILLA_AVISO_MOTORIZADO aprobada; sin ella no se le escribe y queda
  *    anotado por que.
+ *  - SALIDA_ANULADA (despacho anulo el «Check salida», 11/12): al cliente no se
+ *    le escribe; la siguiente salida le vuelve a avisar (los avisos se cuentan
+ *    desde la ultima anulacion), con un tope de MAX_AVISOS_MOTORIZADO_TOTAL.
  *  - El numero del motorizado no puede ser el del cliente.
  *  - Sale por el emisor de siempre: una ruta inactiva no deja salir nada. Va
  *    marcado `avisoGsg` para que la regla «después de UBI REGISTRADA no
@@ -29,6 +32,8 @@ import type { Entrega } from './repo.js';
 import { horaEnPalabras, horarioEnPalabras, telefonoEnPalabras, textoDe, type AjustesEntregas, type ContextoTexto } from './textos.js';
 
 export const MAX_AVISOS_MOTORIZADO = 2;
+/** Con salidas anuladas de por medio, como mucho estos avisos en toda la vida del pedido. */
+export const MAX_AVISOS_MOTORIZADO_TOTAL = 4;
 export const VENTANA_AVISO_MOTORIZADO_MS = 24 * 60 * 60 * 1000;
 /** La plantilla de Meta para un cliente fuera de la ventana de 24 h: {{1}} nombre, {{2}} pedido, {{3}} motorizado, {{4}} su numero. */
 export const PLANTILLA_AVISO_MOTORIZADO = 'aviso_motorizado';
@@ -93,8 +98,16 @@ export async function avisarMotorizado(deps: DepsAvisoMotorizado, e: Entrega, m:
   if (!e.phone) return anotar({ enviado: false, motivo: 'el pedido no tiene teléfono.' });
   if (nueve(e.phone) === nueve(m.telefono)) return anotar({ enviado: false, motivo: 'el número del motorizado es el mismo del cliente: revisa los datos que mandó GSG.' });
 
-  const previos = (await deps.repos.entregas.eventos(e.id, 500).catch(() => []))
-    .filter((ev) => ev.payload?.avisoMotorizado === true && ev.payload?.enviado === true);
+  const eventos = await deps.repos.entregas.eventos(e.id, 500).catch(() => []);
+  const enviadosTodos = eventos.filter((ev) => ev.payload?.avisoMotorizado === true && ev.payload?.enviado === true);
+  // Si despacho anulo la salida (SALIDA_ANULADA), lo de antes ya no cuenta: la
+  // nueva salida se avisa aunque sea el mismo motorizado. El tope total evita
+  // que un ir y venir de salidas le llene el chat al cliente.
+  const ultimaAnulacion = Math.max(0, ...eventos.filter((ev) => ev.payload?.salidaAnulada === true).map((ev) => ev.id));
+  const previos = enviadosTodos.filter((ev) => ev.id > ultimaAnulacion);
+  if (enviadosTodos.length >= MAX_AVISOS_MOTORIZADO_TOTAL) {
+    return anotar({ enviado: false, motivo: `ya se le mandaron ${MAX_AVISOS_MOTORIZADO_TOTAL} avisos de motorizado por este pedido contando las salidas anuladas (el máximo).` });
+  }
   // El mismo motorizado otra vez (GSG reenvia el aviso): no se le escribe de nuevo.
   if (previos.some((ev) => nueve(String(ev.payload?.telefonoMotorizado ?? '')) === nueve(m.telefono))) {
     return { enviado: false, sinCambios: true, motivo: 'Ya se le avisó de este mismo motorizado: no se repite.' };

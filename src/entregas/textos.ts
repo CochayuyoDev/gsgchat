@@ -78,10 +78,12 @@ export const ajustesEntregasSchema = z.object({
   cambiosUbicacionMax: z.number().int().min(0).max(5).default(2),
   /**
    * Filtro de mensajes de GSG (pedido del dueño, 10/12): GSG ya no le escribe
-   * al cliente; manda datos y GSGchat es el único que escribe. Encendido, la
-   * API 4 (POST /api/v1/chat y /api/v1/send-message) contesta 403
-   * MENSAJES_GSG_FILTRADOS y el emisor frena cualquier mensaje con emisor
-   * «gsg». Apagarlo es la vuelta atrás (solo un administrador, queda en la
+   * al cliente; manda datos y GSGchat es el único que escribe. Encendido, lo
+   * que GSG manda para el cliente por la API 4 (POST /api/v1/chat y
+   * /api/v1/send-message) o por /api/v1/mensajes con su clave se queda en la
+   * bandeja «Mensajes de GSG» y una persona lo envía (11/12); el emisor frena
+   * cualquier mensaje con emisor «gsg». Se cambia en la pantalla Mensajes de
+   * GSG. Apagarlo es la vuelta atrás (solo un administrador, queda en la
    * actividad). Ver src/api/v1/filtro-mensajes-gsg.ts.
    */
   filtroMensajesGsg: z.boolean().default(true),

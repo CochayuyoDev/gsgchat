@@ -11,13 +11,15 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { crearEscenarioEntregas, OBLIGATORIOS_GSG, type EscenarioEntregas } from './escenario-entregas.js';
-import { crearClaveDePrueba } from './fakes.js';
+import { crearClaveDePrueba, CLAVE_API_PRUEBA } from './fakes.js';
 import { huellaSecreto, leerAvisos } from '../src/rutas-gsg/servicio.js';
 import { PERMISOS_GSG } from '../src/auth/permisos.js';
 import { conReglaGsg, type PuertaReglaGsg } from '../src/entregas/regla-gsg.js';
 import { esMensajeDeGsg } from '../src/api/v1/filtro-mensajes-gsg.js';
 import { PLANTILLA_AVISO_MOTORIZADO } from '../src/entregas/aviso-motorizado.js';
 import type { Sender } from '../src/outbound/sender.js';
+import { mensajesGsgPage } from '../src/web/mensajes-gsg-page.js';
+import { MENU_GSG } from '../src/web/shell.js';
 
 const SECRETO = 'whr_secreto-de-prueba-123456';
 const tel = '987601777';
@@ -54,42 +56,214 @@ async function enVentana(e: EscenarioEntregas) {
 const avisosMotorizado = (e: EscenarioEntregas) => e.textosA(tel).filter((t) => /ya lo tiene el motorizado/.test(t));
 
 describe('filtro de mensajes de GSG: la entrada', () => {
-  it('encendido de fábrica: la API 4 contesta 403 MENSAJES_GSG_FILTRADOS y no sale nada', async () => {
+  it('encendido de fábrica: la API 4 no le escribe al cliente, el mensaje queda en la bandeja', async () => {
     const e = await crearEscenarioEntregas();
     try {
       expect(e.entregas.ajustes().filtroMensajesGsg).toBe(true);
       await e.api.post('/api/v1/entregas', pedido());
-      const gsg = await crearClaveDePrueba(e.repos, [...PERMISOS_GSG, 'mensajes:enviar'], 'GSG');
-      for (const [url, cuerpo] of [
+      // La clave de GSG de hoy, sin `mensajes:enviar`: basta para dejar el mensaje en la bandeja.
+      const gsg = await crearClaveDePrueba(e.repos, [...PERMISOS_GSG], 'GSG');
+      const enviados = [
         ['/api/v1/chat', { tracking: 'D-100', texto: 'Hola, soy tu motorizado', idExterno: 'f-1', usuario: { id: 7, nombre: 'Juan', rol: 'motorizado' } }],
-        ['/api/v1/send-message', { chat_id: 'D-100', message: 'Hola', idExterno: 'f-2' }],
-      ] as const) {
+        ['/api/v1/send-message', { chat_id: 'D-100', texto: 'Llego en 10 minutos', idExterno: 'f-2', usuario: { id: 8 } }],
+      ] as const;
+      for (const [url, cuerpo] of enviados) {
         const r = await llamar(e, url, gsg, cuerpo);
-        expect(r.statusCode, url).toBe(403);
-        expect(r.json()).toMatchObject({ ok: false, codigo: 'MENSAJES_GSG_FILTRADOS' });
+        expect(r.statusCode, url).toBe(202);
+        expect(r.json()).toMatchObject({ ok: true, estado: 'retenido', duplicado: false });
+        expect(r.json().retenidoId).toBeGreaterThan(0);
       }
-      // Ni con la clave de todo: la API 4 es solo de GSG.
-      expect((await e.api.post('/api/v1/chat', { tracking: 'D-100', texto: 'x', idExterno: 'f-3', usuario: { id: 7 } })).status).toBe(403);
+      // Con la clave de todo, igual: la API 4 nunca le escribe directo al cliente.
+      expect((await e.api.post('/api/v1/chat', { tracking: 'D-100', texto: 'x', idExterno: 'f-3', usuario: { id: 7 } })).status).toBe(202);
       expect(e.mensajesA(tel)).toHaveLength(0);
-      // Queda en la actividad (una vez por minuto y ruta) y en el contador.
-      const act = await e.repos.actividad.listar({ limit: 20, offset: 0, accion: 'gsg.mensajeFiltrado' });
+
+      const bandeja = await e.api.get<{ conteo: Record<string, number>; mensajes: Array<Record<string, unknown>> }>('/admin/gsg/mensajes-retenidos?estado=pendiente');
+      expect(bandeja.body.conteo.pendiente).toBe(3);
+      const primero = bandeja.body.mensajes.find((m) => m.texto === 'Hola, soy tu motorizado')!;
+      expect(primero).toMatchObject({ tracking: 'D-100', ruta: '/api/v1/chat', autor: { id: '7', nombre: 'Juan', rol: 'motorizado' }, clave: 'GSG' });
+      expect(String(primero.telefono)).toContain(tel);
+      // Queda en la actividad (una vez por minuto y ruta), sin el numero del cliente, y en el contador.
+      const act = await e.repos.actividad.listar({ limit: 20, offset: 0, accion: 'gsg.mensajeRetenido' });
       expect(act.items.length).toBe(2);
       expect(JSON.stringify(act.items)).not.toContain(tel);
-      const estado = await e.api.get<{ activo: boolean; intentos: number }>('/admin/gsg/filtro-mensajes');
-      expect(estado.body).toMatchObject({ activo: true, intentos: 3 });
+      const estado = await e.api.get<{ activo: boolean; intentos: number; pendientes: number }>('/admin/gsg/filtro-mensajes');
+      expect(estado.body).toMatchObject({ activo: true, intentos: 3, pendientes: 3 });
+      // La campana avisa.
+      const avisos = await e.api.get<{ avisos?: Array<{ tipo: string; n?: number; href?: string }> }>('/admin/avisos');
+      expect(JSON.stringify(avisos.body)).toContain('/mensajes-gsg');
     } finally {
       await e.cerrar();
     }
   });
 
-  it('POST /api/v1/mensajes: filtrado para la clave de GSG; Stoky y la clave general siguen', async () => {
+  it('un reintento de GSG no se apunta dos veces; un mismo idExterno de un mensaje que ya salió sigue siendo duplicado', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await e.api.post('/api/v1/entregas', pedido());
+      const gsg = await crearClaveDePrueba(e.repos, [...PERMISOS_GSG], 'GSG');
+      const cuerpo = { tracking: 'D-100', texto: 'Hola', idExterno: 'r-1', usuario: { id: 7 } };
+      const a = await llamar(e, '/api/v1/chat', gsg, cuerpo);
+      const b = await llamar(e, '/api/v1/chat', gsg, cuerpo);
+      expect(a.statusCode).toBe(202);
+      expect(b.statusCode).toBe(200);
+      expect(b.json()).toMatchObject({ ok: true, estado: 'retenido', duplicado: true, retenidoId: a.json().retenidoId });
+      expect((await e.repos.mensajesGsgRetenidos!.contar()).pendiente).toBe(1);
+      // Una vez enviado por una persona, el reintento dice que ya salio.
+      await e.api.post(`/admin/gsg/mensajes-retenidos/${a.json().retenidoId}/enviar`, {});
+      const c = await llamar(e, '/api/v1/chat', gsg, cuerpo);
+      expect(c.json()).toMatchObject({ estado: 'enviado', duplicado: true });
+      expect(e.textosA(tel).filter((t) => t === 'Hola')).toHaveLength(1);
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('una persona lo envía (tal cual o corregido) y sale firmado por ella; o lo descarta y no sale', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await e.api.post('/api/v1/entregas', pedido());
+      const gsg = await crearClaveDePrueba(e.repos, [...PERMISOS_GSG], 'GSG');
+      const id = async (idExterno: string, texto: string) =>
+        (await llamar(e, '/api/v1/chat', gsg, { tracking: 'D-100', texto, idExterno, usuario: { id: 7, nombre: 'Juan', rol: 'motorizado' } })).json().retenidoId as number;
+      const tal = await id('p-1', 'Estoy afuera de tu casa');
+      const corregir = await id('p-2', 'llego en 5 min ok?');
+      const descartar = await id('p-3', 'mensaje que no debe salir');
+
+      const r1 = await e.api.post<{ ok: boolean; estado: string }>(`/admin/gsg/mensajes-retenidos/${tal}/enviar`, {});
+      expect(r1.status).toBe(200);
+      expect(r1.body).toMatchObject({ ok: true, estado: 'enviado' });
+      const r2 = await e.api.post(`/admin/gsg/mensajes-retenidos/${corregir}/enviar`, { texto: 'Hola Ana, el motorizado llega en 5 minutos.' });
+      expect(r2.status).toBe(200);
+      const r3 = await e.api.post(`/admin/gsg/mensajes-retenidos/${descartar}/descartar`, {});
+      expect(r3.status).toBe(200);
+
+      const textos = e.textosA(tel);
+      expect(textos).toContain('Estoy afuera de tu casa');
+      expect(textos).toContain('Hola Ana, el motorizado llega en 5 minutos.');
+      expect(textos).not.toContain('llego en 5 min ok?');
+      expect(textos).not.toContain('mensaje que no debe salir');
+      // Sale como persona de GSGchat, no como GSG (el emisor «gsg» no sale nunca con el filtro).
+      const contacto = (await e.repos.contacts.getByPhone((await e.repos.entregas.porTracking('D-100'))!.phone))!;
+      const hilo = await e.repos.messages.listMessages(contacto.id, 20);
+      const salida = hilo.find((m) => m.body === 'Estoy afuera de tu casa')!;
+      expect((salida.payload as Record<string, unknown>).origen).toBe('persona');
+      expect((salida.payload as Record<string, unknown>).emisor).toBeUndefined();
+
+      // Lo resuelto no se toca dos veces.
+      expect((await e.api.post(`/admin/gsg/mensajes-retenidos/${tal}/enviar`, {})).status).toBe(409);
+      expect((await e.api.post(`/admin/gsg/mensajes-retenidos/${descartar}/enviar`, {})).status).toBe(409);
+      expect((await e.api.post(`/admin/gsg/mensajes-retenidos/${tal}/descartar`, {})).status).toBe(409);
+      expect((await e.api.post('/admin/gsg/mensajes-retenidos/9999/enviar', {})).status).toBe(404);
+
+      const vistos = await e.api.get<{ conteo: Record<string, number>; mensajes: Array<Record<string, unknown>> }>('/admin/gsg/mensajes-retenidos');
+      expect(vistos.body.conteo).toMatchObject({ pendiente: 0, enviado: 2, descartado: 1 });
+      expect(vistos.body.mensajes.find((m) => m.id === corregir)).toMatchObject({ estado: 'enviado', texto: 'llego en 5 min ok?', textoEnviado: 'Hola Ana, el motorizado llega en 5 minutos.' });
+      expect(vistos.body.mensajes.find((m) => m.id === descartar)).toMatchObject({ estado: 'descartado' });
+      // Y queda en la actividad quien lo hizo.
+      expect((await e.repos.actividad.listar({ limit: 20, offset: 0, accion: 'gsg.mensajeRetenidoEnviado' })).items.length).toBe(2);
+      expect((await e.repos.actividad.listar({ limit: 20, offset: 0, accion: 'gsg.mensajeRetenidoDescartado' })).items.length).toBe(1);
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('un mensaje vacío no se envía; un envío que no sale vuelve a «por enviar» con el motivo', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await e.api.post('/api/v1/entregas', pedido());
+      const gsg = await crearClaveDePrueba(e.repos, [...PERMISOS_GSG], 'GSG');
+      const id = (await llamar(e, '/api/v1/chat', gsg, { tracking: 'D-100', texto: 'Hola', idExterno: 'v-1', usuario: { id: 7 } })).json().retenidoId as number;
+      expect((await e.api.post(`/admin/gsg/mensajes-retenidos/${id}/enviar`, { texto: '   ' })).status).toBe(400);
+      // El cliente se dio de baja: el envio no sale y el mensaje sigue esperando, con el motivo.
+      const phone = (await e.repos.entregas.porTracking('D-100'))!.phone;
+      await e.repos.contacts.upsertFromInbound(phone);
+      await e.repos.contacts.setOptOut(phone);
+      const r = await e.api.post<{ error: string; estado: string }>(`/admin/gsg/mensajes-retenidos/${id}/enviar`, {});
+      expect(r.status).toBeGreaterThanOrEqual(400);
+      expect(r.body.estado).toBe('pendiente');
+      const m = await e.repos.mensajesGsgRetenidos!.obtener(id);
+      expect(m).toMatchObject({ estado: 'pendiente' });
+      expect(m!.ultimoError).toBeTruthy();
+      expect(e.textosA(tel)).not.toContain('Hola');
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('un archivo de GSG se guarda al llegar y sale con su pie cuando una persona lo envía', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await e.api.post('/api/v1/entregas', pedido());
+      const gsg = await crearClaveDePrueba(e.repos, [...PERMISOS_GSG], 'GSG');
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const r = await llamar(e, '/api/v1/chat', gsg, { tracking: 'D-100', idExterno: 'm-1', usuario: { id: 7 }, media: { base64: png, tipo: 'imagen', caption: 'Foto de tu paquete' } });
+      expect(r.statusCode).toBe(202);
+      const id = r.json().retenidoId as number;
+      const lista = await e.api.get<{ mensajes: Array<{ id: number; texto: string; archivo: { tipo: string; url: string } }> }>('/admin/gsg/mensajes-retenidos?estado=pendiente');
+      const m = lista.body.mensajes.find((x) => x.id === id)!;
+      expect(m).toMatchObject({ texto: 'Foto de tu paquete', archivo: { tipo: 'image' } });
+      const archivo = await e.app.inject({ method: 'GET', url: m.archivo.url, headers: { 'x-api-key': CLAVE_API_PRUEBA } });
+      expect(archivo.statusCode).toBe(200);
+      expect(archivo.headers['content-type']).toContain('image/png');
+      expect(e.wa.sent.filter((s) => String(s.to).endsWith(tel))).toHaveLength(0);
+      expect((await e.api.post(`/admin/gsg/mensajes-retenidos/${id}/enviar`, {})).status).toBe(200);
+      const salidas = e.wa.sent.filter((s) => String(s.to).endsWith(tel));
+      expect(salidas).toHaveLength(1);
+      expect(JSON.stringify(salidas[0])).toContain('Foto de tu paquete');
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('«proceder cambio de ubicación» desde la API 4 sigue funcionando: no es un mensaje al cliente', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await e.api.post('/api/v1/entregas', pedido());
+      const gsg = await crearClaveDePrueba(e.repos, [...PERMISOS_GSG], 'GSG');
+      const r = await llamar(e, '/api/v1/chat', gsg, { tracking: 'D-100', texto: 'proceder cambio de ubicación', idExterno: 'c-1', usuario: { id: 7, nombre: 'Juan' } });
+      expect(r.json().estado).toBe('comando');
+      expect((await e.repos.mensajesGsgRetenidos!.contar()).pendiente).toBe(0);
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('sin el filtro, la clave de GSG sin mensajes:enviar no puede escribir', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await e.api.post('/api/v1/entregas', pedido());
+      await e.entregas.guardarAjustes({ filtroMensajesGsg: false });
+      const gsg = await crearClaveDePrueba(e.repos, [...PERMISOS_GSG], 'GSG');
+      const r = await llamar(e, '/api/v1/chat', gsg, { tracking: 'D-100', texto: 'Hola', idExterno: 's-1', usuario: { id: 7 } });
+      expect(r.statusCode).toBe(403);
+      expect(r.json().codigo).toBe('SIN_PERMISO');
+      expect((await llamar(e, '/api/v1/mensajes', gsg, { telefono: '51911000001', texto: 'hola' })).json().codigo).toBe('SIN_PERMISO');
+      // Una clave que no es de GSG y no tiene ni uno ni otro permiso, tampoco con el filtro encendido.
+      await e.entregas.guardarAjustes({ filtroMensajesGsg: true });
+      const otra = await crearClaveDePrueba(e.repos, ['entregas:leer'], 'Otra');
+      expect((await llamar(e, '/api/v1/chat', otra, { tracking: 'D-100', texto: 'Hola', idExterno: 's-2', usuario: { id: 7 } })).statusCode).toBe(403);
+      expect(e.mensajesA(tel)).toHaveLength(0);
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('POST /api/v1/mensajes: con la clave de GSG queda en la bandeja (texto) o se rechaza (plantilla); Stoky y la clave general siguen', async () => {
     const e = await crearEscenarioEntregas();
     try {
       const cuerpo = { telefono: '51911000001', texto: 'Tu pedido P-1024 ya salió' };
-      const gsg = await crearClaveDePrueba(e.repos, [...PERMISOS_GSG, 'mensajes:enviar'], 'GSG');
-      const r = await llamar(e, '/api/v1/mensajes', gsg, cuerpo);
-      expect(r.statusCode).toBe(403);
-      expect(r.json().codigo).toBe('MENSAJES_GSG_FILTRADOS');
+      const gsg = await crearClaveDePrueba(e.repos, [...PERMISOS_GSG], 'GSG');
+      const r = await e.app.inject({ method: 'POST', url: '/api/v1/mensajes', headers: { 'x-api-key': gsg, 'idempotency-key': 'k-1' }, payload: cuerpo });
+      expect(r.statusCode).toBe(202);
+      expect(r.json()).toMatchObject({ ok: true, estado: 'retenido' });
+      const otra = await e.app.inject({ method: 'POST', url: '/api/v1/mensajes', headers: { 'x-api-key': gsg, 'idempotency-key': 'k-1' }, payload: cuerpo });
+      expect(otra.json()).toMatchObject({ duplicado: true, retenidoId: r.json().retenidoId });
+      const retenido = await e.repos.mensajesGsgRetenidos!.obtener(r.json().retenidoId);
+      expect(retenido).toMatchObject({ phone: '51911000001', texto: 'Tu pedido P-1024 ya salió', ruta: '/api/v1/mensajes', tracking: null });
+      expect(e.mensajesA('911000001')).toHaveLength(0);
+      const plantilla = await llamar(e, '/api/v1/mensajes', gsg, { telefono: '51911000001', plantilla: { nombre: 'x' } });
+      expect(plantilla.statusCode).toBe(403);
+      expect(plantilla.json().codigo).toBe('MENSAJES_GSG_FILTRADOS');
 
       const stoky = await crearClaveDePrueba(e.repos, ['mensajes:enviar'], 'Stoky');
       const s = await llamar(e, '/api/v1/mensajes', stoky, { ...cuerpo, idempotencia: 'stoky-1' });
@@ -126,6 +300,18 @@ describe('filtro de mensajes de GSG: la entrada', () => {
     expect(esMensajeDeGsg('GET', '/api/v1/chat', gsg)).toBe(false);
     // Una sesion del panel (no clave) en /api/v1/mensajes no es GSG.
     expect(esMensajeDeGsg('POST', '/api/v1/mensajes', { porToken: false, permisos: ['entregas:gestionar'] })).toBe(false);
+  });
+});
+
+describe('filtro de mensajes de GSG: la pantalla', () => {
+  it('Mensajes de GSG está en el menú y su página se dibuja con un script válido', () => {
+    expect(MENU_GSG.some((i) => i.href === '/mensajes-gsg')).toBe(true);
+    const html = mensajesGsgPage({ nombreNegocio: 'GSG' });
+    expect(html).toContain('id="mg-lista"');
+    expect(html).toContain('s-badge-mensajes-gsg');
+    const scripts = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    expect(scripts.length).toBeGreaterThan(0);
+    for (const s of scripts) expect(() => new Function(s)).not.toThrow();
   });
 });
 
@@ -183,6 +369,116 @@ describe('EN_DESPACHO con el motorizado: el aviso de entrada', () => {
       const r = await avisar(e, { ruta: 'D-100', estado: 'EN_DESPACHO' });
       expect(r.statusCode).toBe(400);
       expect(r.json().detalles[0].campo).toBe('motorizado.nombre');
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('una lista no es todo o nada: lo mal escrito vuelve en «rechazados» y lo demás se procesa', () => {
+    const bien = { ruta: 'D-1', estado: 'EN_DESPACHO', motorizado: { nombre: 'Kevin', telefono: '999999999' } };
+    const mal = { ruta: 'D-2', estado: 'EN_DESPACHO', motorizado: { nombre: 'Luis', telefono: '12345' } };
+    const r = leerAvisos([bien, mal, { ruta: 'D-3', estado: 'SALIDA_ANULADA' }], ahora);
+    expect(r).toMatchObject({ avisos: [{ ruta: 'D-1' }, { ruta: 'D-3' }], rechazados: [{ indice: 1, ruta: 'D-2', campo: 'avisos[1].motorizado.telefono' }] });
+    expect(leerAvisos({ avisos: [bien, 'no es un aviso'] }, ahora)).toMatchObject({ rechazados: [{ indice: 1, ruta: null, campo: 'avisos[1].cuerpo' }] });
+    // Si no se lee ninguno, la llamada entera es un error; un aviso suelto mal escrito, tambien.
+    expect(leerAvisos([mal, mal], ahora)).toMatchObject({ campo: 'avisos[0].motorizado.telefono', error: expect.stringMatching(/^Ningún aviso de la lista/) });
+    expect(leerAvisos(mal, ahora)).toMatchObject({ campo: 'motorizado.telefono' });
+  });
+
+  it('el webhook procesa la lista del «Check salida» aunque una ruta venga mal', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await conSecreto(e);
+      const r = await e.app.inject({
+        method: 'POST', url: '/api/v1/rutas/estado', headers: { 'x-webhook-secret': SECRETO },
+        payload: [
+          { ruta: 'D-1', estado: 'EN_DESPACHO', motorizado: { nombre: 'Kevin', telefono: '999999999' } },
+          { ruta: 'D-2', estado: 'EN_DESPACHO', motorizado: { nombre: 'Luis' } },
+          { ruta: 'D-3', estado: 'ENTREGADO' },
+        ],
+      });
+      expect(r.statusCode).toBe(202);
+      expect(r.json()).toMatchObject({ recibidos: 2, rechazados: [{ indice: 1, ruta: 'D-2', campo: 'avisos[1].motorizado.telefono' }] });
+      expect(r.json().detalle).toMatch(/1 aviso de la lista no se pudo leer/);
+      const todosMal = await e.app.inject({
+        method: 'POST', url: '/api/v1/rutas/estado', headers: { 'x-webhook-secret': SECRETO },
+        payload: { avisos: [{ ruta: 'D-2', estado: 'EN_DESPACHO' }] },
+      });
+      expect(todosMal.statusCode).toBe(400);
+    } finally {
+      await e.cerrar();
+    }
+  });
+});
+
+describe('SALIDA_ANULADA: despacho anula el «Check salida»', () => {
+  async function anular(e: EscenarioEntregas) {
+    e.avanzar(1);
+    const r = await avisar(e, { ruta: 'D-100', estado: 'SALIDA_ANULADA', fecha: e.ahora().toISOString() });
+    expect(r.statusCode).toBe(202);
+    return procesado(e);
+  }
+
+  it('quita el motorizado sin escribirle al cliente; la siguiente salida le vuelve a avisar', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await conSecreto(e);
+      await e.api.post('/api/v1/entregas', pedido());
+      await enVentana(e);
+      await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
+      expect(avisosMotorizado(e)).toHaveLength(1);
+      const antes = e.textosA(tel).length;
+
+      const ev = await anular(e);
+      expect(ev.resultado).toBe('aplicado');
+      expect(ev.detalle).toMatch(/Salida anulada.*1 con el motorizado quitado/);
+      expect(e.textosA(tel)).toHaveLength(antes);
+      const p = (await e.repos.entregas.porTracking('D-100'))!;
+      expect(p.datosEnvio?.motorizadoNombre).toBeUndefined();
+      expect(p.datosEnvio?.telefonoMotorizado).toBeUndefined();
+      expect(p.datosEnvio?.tracking).toBe('D-100');
+      expect((await e.repos.entregas.eventos(p.id)).some((x) => x.payload?.salidaAnulada === true && /anuló la salida/.test(x.detalle ?? ''))).toBe(true);
+
+      // Vuelve a salir con el mismo motorizado: es una salida nueva y se avisa.
+      await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
+      expect(avisosMotorizado(e)).toHaveLength(2);
+      expect((await e.repos.entregas.porTracking('D-100'))!.datosEnvio).toMatchObject({ motorizadoNombre: 'Kevin' });
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('un ir y venir de salidas tiene tope: como mucho 4 avisos en todo el pedido', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await conSecreto(e);
+      await e.api.post('/api/v1/entregas', pedido());
+      await enVentana(e);
+      const motorizados = [['Kevin', '999999991'], ['Luis', '999999992'], ['Pedro', '999999993'], ['Juan', '999999994'], ['Rosa', '999999995']] as const;
+      for (const [i, [nombre, telefono]] of motorizados.entries()) {
+        if (i) await anular(e);
+        await despacho(e, { nombre, telefono });
+      }
+      expect(avisosMotorizado(e)).toHaveLength(4);
+      const p = (await e.repos.entregas.porTracking('D-100'))!;
+      expect((await e.repos.entregas.eventos(p.id)).some((x) => /contando las salidas anuladas/.test(x.detalle ?? ''))).toBe(true);
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('una anulación vieja no pisa una salida posterior', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await conSecreto(e);
+      await e.api.post('/api/v1/entregas', pedido());
+      await enVentana(e);
+      const vieja = new Date(e.ahora().getTime()).toISOString();
+      await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
+      const r = await avisar(e, { ruta: 'D-100', estado: 'SALIDA_ANULADA', fecha: vieja });
+      expect(r.statusCode).toBe(202);
+      expect((await procesado(e)).resultado).toBe('ignorado_viejo');
+      expect((await e.repos.entregas.porTracking('D-100'))!.datosEnvio).toMatchObject({ motorizadoNombre: 'Kevin' });
     } finally {
       await e.cerrar();
     }

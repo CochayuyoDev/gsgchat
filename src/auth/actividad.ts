@@ -175,6 +175,8 @@ const ACCIONES: Array<[method: string, ruta: RegExp, accion: string]> = [
   ['POST', /^\/api\/v1\/procesos\/:id\/personas$/, 'proceso.personas'],
   ['POST', /^\/admin\/procesos\/corridas\/:id\/estado$/, 'proceso.corrida'],
   ['POST', /^\/admin\/procesos\/personas\/masa$/, 'proceso.masa'],
+  ['POST', /^\/admin\/gsg\/mensajes-retenidos\/:id\/enviar$/, 'gsg.mensajeRetenidoEnviado'],
+  ['POST', /^\/admin\/gsg\/mensajes-retenidos\/:id\/descartar$/, 'gsg.mensajeRetenidoDescartado'],
 ];
 
 /** Lo que no merece una fila: mucho trafico y nada que auditar. */
@@ -263,7 +265,10 @@ export const ETIQUETAS: Record<string, string> = {
   'entrega.motorizado': 'Asigno o paso un pedido a un motorizado',
   'entrega.prioridad': 'Cambio la prioridad de un pedido',
   'entregas.ajustes': 'Cambio los ajustes o textos de las entregas',
-  'gsg.mensajeFiltrado': 'GSG intentó enviarle un mensaje a un cliente (filtrado)',
+  'gsg.mensajeFiltrado': 'GSG intentó enviarle una plantilla o ubicación a un cliente (no se recibe)',
+  'gsg.mensajeRetenido': 'GSG mandó un mensaje para un cliente: quedó en la bandeja «Mensajes de GSG»',
+  'gsg.mensajeRetenidoEnviado': 'Envió al cliente un mensaje de la bandeja de GSG',
+  'gsg.mensajeRetenidoDescartado': 'Descartó un mensaje de la bandeja de GSG',
   'numeros.confirmarEnvio': 'Confirmo el envio de los numeros del dia',
   'numeros.masa': 'Actuo sobre varios numeros del dia',
   'entrega.crear': 'Creo un pedido a mano',

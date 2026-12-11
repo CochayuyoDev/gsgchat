@@ -420,14 +420,23 @@ export async function buildServer(deps: ServerDeps): Promise<FastifyInstance> {
     conexionGsg: deps.conexionGsg,
   });
   // Filtro de mensajes de GSG (10/12): GSG manda datos y GSGchat es el unico que
-  // le escribe al cliente. Va antes de las rutas de mensajes. Ver src/api/v1/filtro-mensajes-gsg.ts.
-  registerFiltroMensajesGsg(app, { activo: () => entregas?.ajustes().filtroMensajesGsg !== false, actividad: repos.actividad, log: (m, d) => app.log.warn(d ?? {}, m) });
+  // le escribe al cliente. Lo que GSG mande para el cliente se queda en la
+  // bandeja y una persona lo envia (11/12). Va antes de las rutas de mensajes.
+  // Ver src/api/v1/filtro-mensajes-gsg.ts.
+  const filtroGsg = registerFiltroMensajesGsg(app, {
+    activo: () => entregas?.ajustes().filtroMensajesGsg !== false,
+    bandeja: repos.mensajesGsgRetenidos,
+    sender,
+    actividad: repos.actividad,
+    mediaDir,
+    log: (m, d) => app.log.warn(d ?? {}, m),
+  });
   // La API publica para otros sistemas (Stoky, GSG, scripts): pocos caminos,
   // nombres estables y un permiso por ruta. Ver src/api/v1.
   await registerApiV1(app, { lineas: deps.lineas, registroClientes: deps.registroClientes, numeroDeSalud: deps.numeroDeSalud, repos, config, settings, sender, queue, wa, politica, webhooks: deps.webhooks, bus: deps.bus, ia, plan: deps.plan, voz, mediaDir, archivos: { publicBase: config.PUBLIC_BASE_URL, secreto: config.TRACKING_SECRET }, fetchImpl: deps.webhooks?.fetchImpl });
   // GSG empuja sus pedidos por la API (POST /api/v1/entregas) en vez de esperar la consulta. Ver src/api/v1/entregas-gsg.ts.
   // El chat de GSG: GET (el historial de un tracking) y POST (un usuario de GSG escribe). Ver src/api/v1/conversaciones-gsg.ts.
-  await registerApiConversacionesGsg(app, { lineas: deps.lineas, registroClientes: deps.registroClientes, repos, sender, mediaDir, archivos: { publicBase: config.PUBLIC_BASE_URL, secreto: config.TRACKING_SECRET }, timezone: config.timezone });
+  await registerApiConversacionesGsg(app, { lineas: deps.lineas, registroClientes: deps.registroClientes, repos, sender, mediaDir, archivos: { publicBase: config.PUBLIC_BASE_URL, secreto: config.TRACKING_SECRET }, timezone: config.timezone, filtro: filtroGsg });
   // Los archivos de ese historial (`archivo.url`): enlace firmado, sin clave. Ver src/api/v1/archivos-gsg.ts.
   await registerArchivosGsg(app, { repos, secreto: config.TRACKING_SECRET, mediaDir, wa, registroClientes: deps.registroClientes });
   // El webhook de estados de rutas de GSG: cierra o abre los chats de una ruta. Ver src/rutas-gsg.

@@ -76,21 +76,23 @@ export function conReglaGsg(sender: Sender, opts: OpcionesReglaGsg): Sender {
     ...sender,
     async send(job: SendJob): Promise<SendOutcome> {
       const e = opts.entregas();
-      // Filtro de mensajes de GSG (pedido del dueño, 10/12): lo que escribe un
-      // usuario de GSG no sale, venga por la ruta que venga. Va primero: ni
-      // siquiera el comando de cambio de ubicacion pasa por el chat de GSG.
-      if (job.emisor?.tipo === 'gsg' && filtroMensajesGsgActivo(e)) {
-        opts.log?.('filtro de mensajes de GSG: un mensaje escrito desde GSG no sale', { tracking: job.emisor.tracking });
-        return { ok: false, blocked: true, code: 'filtro_gsg', reason: MOTIVO_FILTRO_GSG, deliveryId: -1 };
-      }
       // «proceder cambio de ubicación» (pedido del dueño, 08/11): escrito por
       // una persona en el chat del panel o en el de GSG, no se le manda al
       // cliente: el sistema toma su última ubicación. Lo del cliente nunca
       // pasa por aquí (entra por el webhook), así que él no puede dispararlo.
+      // Va antes del filtro de mensajes de GSG: no es un mensaje al cliente.
       if (e?.procederCambioUbicacion && job.atiendePersona === true && job.kind === 'freeform' && esComandoCambioUbicacion(job.text)) {
         const r = await e.procederCambioUbicacion(job.phone, quienEscribe(job));
         opts.log?.('comando «proceder cambio de ubicación»', { phone: job.phone, resultado: r.resultado });
         return { ok: true, wamid: `comando:${randomUUID()}`, deliveryId: -1, comando: { nombre: 'cambio_ubicacion', ...r } };
+      }
+      // Filtro de mensajes de GSG (pedido del dueño, 10/12): lo que escribe un
+      // usuario de GSG no sale al cliente, venga por la ruta que venga. La API
+      // lo deja antes en la bandeja (src/api/v1/filtro-mensajes-gsg.ts); esto
+      // es la red por si una puerta nueva se lo saltara.
+      if (job.emisor?.tipo === 'gsg' && filtroMensajesGsgActivo(e)) {
+        opts.log?.('filtro de mensajes de GSG: un mensaje escrito desde GSG no sale', { tracking: job.emisor.tracking });
+        return { ok: false, blocked: true, code: 'filtro_gsg', reason: MOTIVO_FILTRO_GSG, deliveryId: -1 };
       }
       if (e && aMano(job) && !(await e.esMotorizado(job.phone).catch(() => false))) {
         // Una persona le escribe al cliente desde el panel: queda atendido.
