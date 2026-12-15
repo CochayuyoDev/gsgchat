@@ -12,7 +12,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { crearEscenarioEntregas, OBLIGATORIOS_GSG, type EscenarioEntregas } from './escenario-entregas.js';
 import { crearClaveDePrueba, CLAVE_API_PRUEBA } from './fakes.js';
-import { huellaSecreto, leerAvisos } from '../src/rutas-gsg/servicio.js';
+import { crearServicioRutasGsg, ESPERA_MAXIMA_COLA_MS, huellaSecreto, leerAvisos } from '../src/rutas-gsg/servicio.js';
 import { PERMISOS_GSG } from '../src/auth/permisos.js';
 import { conReglaGsg, type PuertaReglaGsg } from '../src/entregas/regla-gsg.js';
 import { esMensajeDeGsg } from '../src/api/v1/filtro-mensajes-gsg.js';
@@ -52,6 +52,11 @@ async function enVentana(e: EscenarioEntregas) {
   const p = (await e.repos.entregas.porTracking('D-100'))!;
   await e.repos.contacts.upsertFromInbound(p.phone!);
   await e.repos.contacts.touchInbound(p.phone!, e.ahora());
+}
+/** El cliente ya registró su ubicación: sin ella no sale el aviso del motorizado (paso 11 del flujo). */
+async function conUbicacion(e: EscenarioEntregas, tracking = 'D-100') {
+  const p = (await e.repos.entregas.porTracking(tracking))!;
+  await e.repos.entregas.actualizar(p.id, { ubicacionEstado: 'recibida', lat: -12.0464, lng: -77.0428, ubicacionAt: e.ahora() });
 }
 const avisosMotorizado = (e: EscenarioEntregas) => e.textosA(tel).filter((t) => /ya lo tiene el motorizado/.test(t));
 
@@ -425,6 +430,7 @@ describe('SALIDA_ANULADA: despacho anula el «Check salida»', () => {
       await conSecreto(e);
       await e.api.post('/api/v1/entregas', pedido());
       await enVentana(e);
+      await conUbicacion(e);
       await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
       expect(avisosMotorizado(e)).toHaveLength(1);
       const antes = e.textosA(tel).length;
@@ -454,6 +460,7 @@ describe('SALIDA_ANULADA: despacho anula el «Check salida»', () => {
       await conSecreto(e);
       await e.api.post('/api/v1/entregas', pedido());
       await enVentana(e);
+      await conUbicacion(e);
       const motorizados = [['Kevin', '999999991'], ['Luis', '999999992'], ['Pedro', '999999993'], ['Juan', '999999994'], ['Rosa', '999999995']] as const;
       for (const [i, [nombre, telefono]] of motorizados.entries()) {
         if (i) await anular(e);
@@ -473,6 +480,7 @@ describe('SALIDA_ANULADA: despacho anula el «Check salida»', () => {
       await conSecreto(e);
       await e.api.post('/api/v1/entregas', pedido());
       await enVentana(e);
+      await conUbicacion(e);
       const vieja = new Date(e.ahora().getTime()).toISOString();
       await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
       const r = await avisar(e, { ruta: 'D-100', estado: 'SALIDA_ANULADA', fecha: vieja });
@@ -492,12 +500,13 @@ describe('EN_DESPACHO con el motorizado: el aviso al cliente', () => {
       await conSecreto(e);
       await e.api.post('/api/v1/entregas', pedido());
       await enVentana(e);
+      await conUbicacion(e);
 
       const ev = await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
       expect(ev.resultado).toBe('aplicado');
       expect(ev.detalle).toMatch(/1 aviso al cliente/);
       expect(ev.detalle).not.toContain('999');
-      expect(avisosMotorizado(e)).toEqual(['¡Hola Ana! Tu pedido D-100 ya lo tiene el motorizado. Te dejo sus datos: Kevin, número de contacto: +51 999 999 999.']);
+      expect(avisosMotorizado(e)).toEqual(['¡Hola Ana! Tu pedido D-100 ya lo tiene el motorizado. Te dejo sus datos: Kevin, número de contacto: +51 999 999 999. Llega hoy de 2 de la tarde a 8 de la noche.']);
       // El motorizado queda en el pedido (lo usan el cierre y UBI REGISTRADA).
       const p = (await e.repos.entregas.porTracking('D-100'))!;
       expect(p.datosEnvio).toMatchObject({ motorizadoNombre: 'Kevin', telefonoMotorizado: '999999999' });
@@ -527,6 +536,7 @@ describe('EN_DESPACHO con el motorizado: el aviso al cliente', () => {
       await conSecreto(e);
       await e.api.post('/api/v1/entregas', pedido());
       await enVentana(e);
+      await conUbicacion(e);
       await e.entregas.guardarAjustes({ textos: { ...e.entregas.ajustes().textos, avisoMotorizado: '{nombre}, tu pedido ya lo tiene el motorizado {motorizado} ({telefonoMotorizado}).' } });
       await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
       expect(avisosMotorizado(e)).toEqual(['Ana, tu pedido ya lo tiene el motorizado Kevin (+51 999 999 999).']);
@@ -540,6 +550,7 @@ describe('EN_DESPACHO con el motorizado: el aviso al cliente', () => {
     try {
       await conSecreto(e);
       await e.api.post('/api/v1/entregas', pedido());
+      await conUbicacion(e);
       const sin = await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
       expect(sin.detalle).toMatch(/sin enviar/);
       expect(e.mensajesA(tel)).toHaveLength(0);
@@ -562,6 +573,7 @@ describe('EN_DESPACHO con el motorizado: el aviso al cliente', () => {
       await conSecreto(e);
       await e.api.post('/api/v1/entregas', pedido());
       await enVentana(e);
+      await conUbicacion(e);
       const ev = await despacho(e, { nombre: 'Kevin', telefono: tel });
       expect(ev.detalle).toMatch(/mismo del cliente/);
       expect(avisosMotorizado(e)).toHaveLength(0);
@@ -582,6 +594,156 @@ describe('EN_DESPACHO con el motorizado: el aviso al cliente', () => {
       await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
       expect(avisosMotorizado(e)).toHaveLength(1);
     } finally {
+      await e.cerrar();
+    }
+  });
+});
+
+describe('flujo acordado (10/12): ubicación registrada, horario y sin avisos duplicados', () => {
+  it('sin ubicación registrada no sale el aviso y queda anotado; con ella, el siguiente EN_DESPACHO sí avisa', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await conSecreto(e);
+      await e.api.post('/api/v1/entregas', pedido());
+      await enVentana(e);
+      const sin = await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
+      expect(sin.detalle).toMatch(/sin enviar/);
+      expect(avisosMotorizado(e)).toHaveLength(0);
+      const p = (await e.repos.entregas.porTracking('D-100'))!;
+      expect(p.datosEnvio).toMatchObject({ motorizadoNombre: 'Kevin' });
+      expect((await e.repos.entregas.eventos(p.id)).some((x) => /todavía no registró su ubicación/.test(x.detalle ?? ''))).toBe(true);
+
+      await conUbicacion(e);
+      await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
+      expect(avisosMotorizado(e)).toHaveLength(1);
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('el aviso dice cuándo llega con el horario que GSG mandó en el pedido', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await conSecreto(e);
+      await e.api.post('/api/v1/entregas', pedido({ horarioEntrega: { desde: '14:00', hasta: '18:00' } }));
+      await enVentana(e);
+      await conUbicacion(e);
+      await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
+      expect(avisosMotorizado(e)).toHaveLength(1);
+      expect(avisosMotorizado(e)[0]).toMatch(/Kevin, número de contacto: \+51 999 999 999\. Llega hoy de 2 de la tarde a 6 de la noche\.$/);
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('la misma ruta dos veces en una lista no le escribe dos veces al cliente', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await conSecreto(e);
+      await e.api.post('/api/v1/entregas', pedido());
+      await enVentana(e);
+      await conUbicacion(e);
+      e.avanzar(1);
+      const aviso = { ruta: 'D-100', estado: 'EN_DESPACHO', fecha: e.ahora().toISOString(), motorizado: { nombre: 'Kevin', telefono: '999999999' } };
+      const r = await avisar(e, { avisos: [aviso, aviso] });
+      expect(r.statusCode).toBe(202);
+      expect(r.json().recibidos).toBe(2);
+      await procesado(e);
+      expect(avisosMotorizado(e)).toHaveLength(1);
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('un reintento de GSG que llega mientras el primero se procesa no duplica el aviso', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await conSecreto(e);
+      await e.api.post('/api/v1/entregas', pedido());
+      await enVentana(e);
+      await conUbicacion(e);
+      e.avanzar(1);
+      const aviso = { ruta: 'D-100', estado: 'EN_DESPACHO', fecha: e.ahora().toISOString(), motorizado: { nombre: 'Kevin', telefono: '999999999' } };
+      // Una base real tarda: se ensancha el hueco entre leer los avisos ya enviados y anotar el nuevo.
+      const eventosOriginal = e.repos.entregas.eventos.bind(e.repos.entregas);
+      e.repos.entregas.eventos = async (...a: Parameters<typeof eventosOriginal>) => { const leidos = await eventosOriginal(...a); await new Promise((r) => setTimeout(r, 20)); return leidos; };
+      // Como GSG: la segunda llamada sale al recibir el 202 de la primera, sin esperar a que se procese.
+      const a = await avisar(e, aviso);
+      const b = await avisar(e, aviso);
+      expect([a.statusCode, b.statusCode]).toEqual([202, 202]);
+      await procesado(e);
+      expect(avisosMotorizado(e)).toHaveLength(1);
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('una anulación vieja que llega junto a una salida nueva no le quita el motorizado', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await conSecreto(e);
+      await e.api.post('/api/v1/entregas', pedido());
+      await enVentana(e);
+      await conUbicacion(e);
+      const vieja = e.ahora().toISOString();
+      e.avanzar(1);
+      const salida = { ruta: 'D-100', estado: 'EN_DESPACHO', fecha: e.ahora().toISOString(), motorizado: { nombre: 'Kevin', telefono: '999999999' } };
+      // Una base real tarda: se ensancha el hueco entre leer la ultima fecha aplicada a la ruta y guardar la nueva.
+      const rutaOriginal = e.repos.rutasGsg.ruta.bind(e.repos.rutasGsg);
+      e.repos.rutasGsg.ruta = async (...a: Parameters<typeof rutaOriginal>) => { const leida = await rutaOriginal(...a); await new Promise((r) => setTimeout(r, 20)); return leida; };
+      await avisar(e, salida);
+      await avisar(e, { ruta: 'D-100', estado: 'SALIDA_ANULADA', fecha: vieja });
+      await procesado(e);
+      expect((await e.repos.entregas.porTracking('D-100'))!.datosEnvio).toMatchObject({ motorizadoNombre: 'Kevin' });
+      expect(e.repos.rutasGsg._eventos.find((x) => x.estado === 'SALIDA_ANULADA')?.resultado).toBe('ignorado_viejo');
+    } finally {
+      await e.cerrar();
+    }
+  });
+});
+
+describe('el arreglo no frena mensajes', () => {
+  it('un cliente en «cambio de ubicación» (ya tenía una registrada) sí recibe el aviso del motorizado', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      await conSecreto(e);
+      await e.api.post('/api/v1/entregas', pedido());
+      await enVentana(e);
+      const p = (await e.repos.entregas.porTracking('D-100'))!;
+      await e.repos.entregas.actualizar(p.id, { ubicacionEstado: 'pendiente', lat: null, lng: null, ubicacionAnteriorLat: -12.0464, ubicacionAnteriorLng: -77.0428, ubicacionCambioPedidoAt: e.ahora() });
+      await despacho(e, { nombre: 'Kevin', telefono: '999999999' });
+      expect(avisosMotorizado(e)).toHaveLength(1);
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('un aviso colgado no frena para siempre los siguientes de su ruta (espera como mucho ESPERA_MAXIMA_COLA_MS)', async () => {
+    const e = await crearEscenarioEntregas();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const rutaOriginal = e.repos.rutasGsg.ruta.bind(e.repos.rutasGsg);
+      let primera = true;
+      e.repos.rutasGsg.ruta = (...a: Parameters<typeof rutaOriginal>) => {
+        if (primera) {
+          primera = false;
+          return new Promise(() => undefined); // la base no contesta nunca
+        }
+        return rutaOriginal(...a);
+      };
+      const servicio = crearServicioRutasGsg({ repos: e.repos, ahora: e.ahora });
+      const fecha = e.ahora();
+      await servicio.recibir({ ruta: 'R-1', estado: 'EN RUTA', fecha });
+      const segundo = await servicio.recibir({ ruta: 'R-1', estado: 'ENTREGADO', fecha });
+      let listo = false;
+      void segundo.procesado.then(() => (listo = true));
+      await vi.advanceTimersByTimeAsync(ESPERA_MAXIMA_COLA_MS - 1000);
+      expect(listo).toBe(false);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(listo).toBe(true);
+      expect((await segundo.procesado).resultado).toBe('sin_pedidos');
+    } finally {
+      vi.useRealTimers();
       await e.cerrar();
     }
   });

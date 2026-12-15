@@ -258,6 +258,9 @@ export function secretoValido(llegado: string | undefined, hashGuardado: string)
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/** Lo mas que un aviso espera al anterior de su misma ruta (ver enCola en crearServicioRutasGsg). */
+export const ESPERA_MAXIMA_COLA_MS = 60_000;
+
 const igual = (a: string | null | undefined, b: string | null | undefined) => Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
 
 export interface DepsRutasGsg {
@@ -450,6 +453,36 @@ export function crearServicioRutasGsg(deps: DepsRutasGsg): ServicioRutasGsg {
     }
   }
 
+  /**
+   * Los avisos de una misma ruta se aplican de uno en uno, en el orden en que
+   * llegan. El webhook contesta 202 sin esperar al proceso: sin esta cola, un
+   * reintento de GSG (o la misma ruta dos veces en una lista) se procesaba en
+   * paralelo, los dos leian «0 avisos» y al cliente le llegaban dos WhatsApp
+   * del motorizado; y una SALIDA_ANULADA vieja podia saltarse la comprobacion
+   * de fecha. Rutas distintas siguen en paralelo.
+   * Ojo: la cola vive en este proceso. Con varias instancias detras de un
+   * balanceador haria falta un candado en la base.
+   * Si un aviso se queda colgado (la base o WhatsApp no contestan), el
+   * siguiente de esa ruta no lo espera mas de ESPERA_MAXIMA_COLA_MS: la cola
+   * nunca puede frenar para siempre los avisos de una ruta.
+   */
+  const colas = new Map<string, Promise<unknown>>();
+  function enCola<T>(ruta: string, trabajo: () => Promise<T>): Promise<T> {
+    const clave = ruta.trim().toLowerCase();
+    const previo = colas.get(clave);
+    let reloj: ReturnType<typeof setTimeout> | undefined;
+    const turno = previo
+      ? Promise.race([previo, new Promise<void>((listo) => { reloj = setTimeout(listo, ESPERA_MAXIMA_COLA_MS); reloj.unref?.(); })]).finally(() => clearTimeout(reloj))
+      : Promise.resolve();
+    const resultado = turno.then(trabajo);
+    const cola = resultado.catch(() => undefined);
+    colas.set(clave, cola);
+    void cola.then(() => {
+      if (colas.get(clave) === cola) colas.delete(clave);
+    });
+    return resultado;
+  }
+
   return {
     aplicar,
     async recibir(aviso, opciones = {}) {
@@ -457,7 +490,8 @@ export function crearServicioRutasGsg(deps: DepsRutasGsg): ServicioRutasGsg {
         recibidoAt: ahora(), ruta: aviso.ruta, estado: aviso.estado, cambiadoAt: aviso.fecha,
         resultado: 'recibido', detalle: 'Recibido: procesando.', chats: 0, prueba: Boolean(opciones.prueba),
       });
-      const procesado = aplicar(aviso, opciones).then(async (r) => {
+      const procesado = enCola(aviso.ruta, async () => {
+        const r = await aplicar(aviso, opciones);
         await repos.rutasGsg.cerrarEvento(id, r.resultado, r.detalle, r.chats).catch((error: unknown) => log('no se pudo cerrar el aviso de ruta en la bitacora', { id, detalle: String(error) }));
         return r;
       });

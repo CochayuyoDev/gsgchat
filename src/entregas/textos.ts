@@ -672,7 +672,7 @@ export const TEXTOS_POR_DEFECTO: Record<keyof AjustesEntregas['textos'], string>
   direccionTomada: 'Tomamos tu dirección: {direccion}. Si puedes, mándanos también el pin para llegar exacto.',
   direccionAnotada: 'Gracias, anotamos: {direccion}. Para llegar exacto, ¿nos mandas tu ubicación desde el clip 📎 → Ubicación?',
   // Cuando GSG da salida al pedido (EN_DESPACHO con el motorizado): el motorizado ya no le escribe al cliente (pedido del dueño, 10/12).
-  avisoMotorizado: '¡Hola {nombre}! Tu pedido {pedido} ya lo tiene el motorizado. Te dejo sus datos: {motorizado}, número de contacto: {telefonoMotorizado}.',
+  avisoMotorizado: '¡Hola {nombre}! Tu pedido {pedido} ya lo tiene el motorizado. Te dejo sus datos: {motorizado}, número de contacto: {telefonoMotorizado}. Llega hoy {horario}.',
 };
 /** El texto que toca: el guardado desde la pantalla si lo hay, si no el de siempre. */
 export function textoDe(clave: keyof AjustesEntregas['textos'], ajustes: AjustesEntregas, ctx: ContextoTexto): string {

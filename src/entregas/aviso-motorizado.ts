@@ -6,10 +6,13 @@
  * de rutas (src/rutas-gsg) y GSGchat le escribe al cliente:
  *
  *   «¡Hola Ana! Tu pedido GSG-E-231471 ya lo tiene el motorizado. Te dejo sus
- *    datos: Kevin, número de contacto: +51 999 999 999.»
+ *    datos: Kevin, número de contacto: +51 999 999 999. Llega hoy de 2 de la
+ *    tarde a 6 de la noche.»  (el horario del pedido, o el general)
  *
  * Reglas:
  *  - Solo con EN_DESPACHO: GSG solo comparte datos de pedidos en despacho.
+ *  - Solo con la ubicacion ya registrada (paso 11 del flujo acordado): si el
+ *    cliente aun no la mando, no se le escribe y queda anotado por que.
  *  - Una vez por pedido. Si GSG cambia de motorizado, sale un aviso corregido;
  *    como mucho MAX_AVISOS_MOTORIZADO por pedido. El mismo motorizado otra vez
  *    no se repite.
@@ -97,6 +100,14 @@ export async function avisarMotorizado(deps: DepsAvisoMotorizado, e: Entrega, m:
   if (FINALES.has(e.estado)) return anotar({ enviado: false, motivo: `el pedido ya está ${e.estado}.` });
   if (!e.phone) return anotar({ enviado: false, motivo: 'el pedido no tiene teléfono.' });
   if (nueve(e.phone) === nueve(m.telefono)) return anotar({ enviado: false, motivo: 'el número del motorizado es el mismo del cliente: revisa los datos que mandó GSG.' });
+  // Flujo acordado (paso 11): el aviso sale para un pedido con la ubicación ya
+  // registrada. Si el cliente aún no la mandó, no se le escribe; el motorizado
+  // queda guardado y un EN_DESPACHO posterior de GSG le vuelve a avisar.
+  // Un cliente que pidió «cambio de ubicación» vuelve a «pendiente» pero ya
+  // tenía una registrada (queda en ubicacionAnterior): a ese sí se le avisa.
+  if (e.ubicacionEstado === 'pendiente' && e.ubicacionAnteriorLat == null) {
+    return anotar({ enviado: false, motivo: 'el cliente todavía no registró su ubicación: el aviso del motorizado sale cuando ya la registró.' });
+  }
 
   const eventos = await deps.repos.entregas.eventos(e.id, 500).catch(() => []);
   const enviadosTodos = eventos.filter((ev) => ev.payload?.avisoMotorizado === true && ev.payload?.enviado === true);

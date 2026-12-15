@@ -570,7 +570,9 @@ Cuando despacho de GSG da salida al pedido, GSG manda por el webhook de rutas el
 
 Y GSGchat le escribe al cliente (texto editable `avisoMotorizado` en Pedidos GSG → Textos):
 
-> ¡Hola Ana! Tu pedido GSG-E-231471 ya lo tiene el motorizado. Te dejo sus datos: Kevin, número de contacto: +51 999 999 999.
+> ¡Hola Ana! Tu pedido GSG-E-231471 ya lo tiene el motorizado. Te dejo sus datos: Kevin, número de contacto: +51 999 999 999. Llega hoy de 2 de la tarde a 6 de la noche.
+
+(El horario es el que GSG mandó en el pedido; sin él, el general de Pedidos GSG.)
 
 - Solo con `EN_DESPACHO`: GSG solo da datos de los pedidos que están en despacho. Con `EN_DESPACHO` el motorizado es
   **obligatorio** (400 si falta o no es válido). Con otro estado, si viene, se ignora.
@@ -583,6 +585,8 @@ Y GSGchat le escribe al cliente (texto editable `avisoMotorizado` en Pedidos GSG
   corregido; como mucho **2** por pedido.
 - Dentro de la **ventana de 24 h** sale como texto. Fuera, solo con la plantilla de Meta `aviso_motorizado` aprobada
   (`{{1}}` nombre, `{{2}}` pedido, `{{3}}` motorizado, `{{4}}` su número); sin ella no se le escribe y queda anotado por qué.
+- Solo sale si el cliente ya **registró su ubicación** (paso 11 del flujo). Si todavía no, no se le escribe y queda
+  anotado; el motorizado sí se guarda y el siguiente `EN_DESPACHO` de GSG le avisa.
 - No sale si el número del motorizado es el del cliente, si el pedido ya terminó o si la ruta está inactiva.
 - Sale aunque el cliente ya recibió UBI REGISTRADA: el silencio después de UBI REGISTRADA es para lo automático.
 - Cada intento queda en la bitácora del pedido (salga o no, con el motivo) y el resumen en la del webhook de rutas.
@@ -604,7 +608,8 @@ se corrigen y se mandan de nuevo. Solo si no se lee ninguno, la llamada es un 40
 
 **Qué reintentar.** `202` no (tampoco con un tracking que GSGchat no conoce: queda anotado como «sin pedidos»);
 `400`, `401` y `503` no (hay que corregir algo); otro `5xx` o un error de red, sí, con espera creciente. Reintentar
-es seguro: el mismo aviso otra vez no le repite el mensaje al cliente.
+es seguro: el mismo aviso otra vez no le repite el mensaje al cliente. Los avisos de una misma ruta se procesan de
+uno en uno, en el orden de llegada (también si la ruta viene repetida en una lista).
 
 Código: `src/api/v1/filtro-mensajes-gsg.ts` (el filtro y la bandeja), `src/db/mensajes-gsg-retenidos.ts`,
 `src/web/mensajes-gsg-page.ts`, `src/entregas/regla-gsg.ts` (el emisor), `src/entregas/aviso-motorizado.ts`
