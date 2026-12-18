@@ -254,9 +254,15 @@ async function baileysSocket(deps: { authDir: string; importarHistorial?: boolea
   const baileys = await import('@whiskeysockets/baileys');
   const make = (baileys as unknown as { default?: unknown }).default ?? baileys.makeWASocket;
   const { state, saveCreds } = await baileys.useMultiFileAuthState(deps.authDir);
+  // La version de WhatsApp Web que trae Baileys de fabrica caduca: WhatsApp la
+  // rechaza con 405 ("Connection Failure") y la sesion reintenta en bucle sin
+  // mostrar nunca el QR (pruebas, 17/12/2026). Se pide la vigente al conectar;
+  // si no se puede (sin red hacia GitHub), se sigue con la de fabrica.
+  const vigente = await baileys.fetchLatestBaileysVersion().catch(() => null);
 
   const sock = (make as (config: unknown) => unknown)({
     auth: state,
+    ...(vigente?.version ? { version: vigente.version } : {}),
     // La pantalla ya enseña el QR; pintarlo tambien en la consola solo ensucia.
     printQRInTerminal: false,
     browser: baileys.Browsers.ubuntu('Chrome'),
