@@ -28,6 +28,8 @@ const alta = (tracking: string, telefono: string) =>
 
 beforeAll(async () => {
   e = await crearEscenarioEntregas({ confirmarLista: true });
+  // La API 4 se prueba con el filtro de mensajes de GSG apagado (la vuelta atras); el filtro esta en tests/filtro-mensajes-gsg.test.ts.
+  await e.entregas.guardarAjustes({ filtroMensajesGsg: false });
   clave = generarClaveApi();
   escritor = generarClaveApi();
   sinPermiso = generarClaveApi();

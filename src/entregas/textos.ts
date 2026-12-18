@@ -77,6 +77,17 @@ export const ajustesEntregasSchema = z.object({
    */
   cambiosUbicacionMax: z.number().int().min(0).max(5).default(2),
   /**
+   * Filtro de mensajes de GSG (pedido del dueño, 10/12): GSG ya no le escribe
+   * al cliente; manda datos y GSGchat es el único que escribe. Encendido, lo
+   * que GSG manda para el cliente por la API 4 (POST /api/v1/chat y
+   * /api/v1/send-message) o por /api/v1/mensajes con su clave se queda en la
+   * bandeja «Mensajes de GSG» y una persona lo envía (11/12); el emisor frena
+   * cualquier mensaje con emisor «gsg». Se cambia en la pantalla Mensajes de
+   * GSG. Apagarlo es la vuelta atrás (solo un administrador, queda en la
+   * actividad). Ver src/api/v1/filtro-mensajes-gsg.ts.
+   */
+  filtroMensajesGsg: z.boolean().default(true),
+  /**
    * Números de GSG (motorizados, supervisores) que pueden ordenar «proceder
    * cambio de ubicación» escribiendo a la línea de GSGchat (pedido del dueño,
    * 11/11): se toma la última ubicación que mandó el cliente, aunque haya
@@ -315,6 +326,7 @@ export const ajustesEntregasSchema = z.object({
       pinLejosNo: z.string().max(1000).default(''),
       direccionTomada: z.string().max(1000).default(''),
       direccionAnotada: z.string().max(1000).default(''),
+      avisoMotorizado: z.string().max(1000).default(''),
     })
     .default({}),
 });
@@ -659,6 +671,8 @@ export const TEXTOS_POR_DEFECTO: Record<keyof AjustesEntregas['textos'], string>
   // La dirección escrita: va debajo de «Ubicación registrada» cuando se ubicó en el mapa.
   direccionTomada: 'Tomamos tu dirección: {direccion}. Si puedes, mándanos también el pin para llegar exacto.',
   direccionAnotada: 'Gracias, anotamos: {direccion}. Para llegar exacto, ¿nos mandas tu ubicación desde el clip 📎 → Ubicación?',
+  // Cuando GSG da salida al pedido (EN_DESPACHO con el motorizado): el motorizado ya no le escribe al cliente (pedido del dueño, 10/12).
+  avisoMotorizado: '¡Hola {nombre}! Tu pedido {pedido} ya lo tiene el motorizado. Te dejo sus datos: {motorizado}, número de contacto: {telefonoMotorizado}. Llega hoy {horario}.',
 };
 /** El texto que toca: el guardado desde la pantalla si lo hay, si no el de siempre. */
 export function textoDe(clave: keyof AjustesEntregas['textos'], ajustes: AjustesEntregas, ctx: ContextoTexto): string {
@@ -816,6 +830,7 @@ export const VARIABLES_TEXTOS: Record<keyof AjustesEntregas['textos'], string[]>
   ubicacionFueraDeLima: ['{nombre}', '{pedido}', '{negocio}'],
   cambioUbicacionAntes: ['{nombre}', '{pedido}', '{negocio}', '{horaLimite}'],
   cambioUbicacionTarde: ['{nombre}', '{pedido}', '{negocio}', '{horaLimite}', '{motorizado}', '{telefonoMotorizado}'],
+  avisoMotorizado: ['{nombre}', '{nombreCompleto}', '{pedido}', '{negocio}', '{motorizado}', '{telefonoMotorizado}', '{horario}', '{desde}', '{hasta}'],
   ubicacionCambiada: ['{nombre}', '{pedido}', '{negocio}', '{mapa}', '{horaLimite}'],
   invitarCambioUbicacion: ['{nombre}', '{horaLimite}', '{cambiosMax}'],
   invitarOtroCambioUbicacion: ['{nombre}', '{horaLimite}', '{cambiosQuedan}', '{cambiosMax}'],
@@ -883,6 +898,7 @@ export const DESCRIPCION_TEXTOS: Record<keyof AjustesEntregas['textos'], string>
   motorizadoEnlace: 'Al motorizado, con el enlace a su página de pedidos del día (botones grandes, sin instalar nada)',
   cambioUbicacionAntes: 'Al cliente que dice «cambiar ubicación» (o «me equivoqué de dirección», «te mando otra») ANTES de la hora límite (1:00 PM por defecto) y aún le quedan cambios: se le pide la nueva, con el botón de ubicación. Mientras no la mande, se queda la que tenía. El pin que mande se registra y el pedido queda marcado «cambió su ubicación»',
   cambioUbicacionTarde: 'Al cliente que pide cambiar su ubicación (o manda otro pin) DESPUÉS de la hora límite: comunícate con soporte, con su número',
+  avisoMotorizado: 'Al cliente, cuando GSG da salida a su pedido (estado EN_DESPACHO con el motorizado): el nombre y el número del motorizado. Sale una vez por pedido (otra si cambia el motorizado, máximo 2)',
   ubicacionCambiada: 'Al cliente que dijo «cambiar ubicación» y mandó la NUEVA antes de la hora límite: se registró la nueva',
   invitarCambioUbicacion: 'Va debajo de «Ubicación registrada», antes de la hora límite: cómo cambiarla («cambiar ubicación»)',
   invitarOtroCambioUbicacion: 'Va debajo de «Su nueva ubicación se registró», si aún le quedan cambios: cómo volver a cambiarla',

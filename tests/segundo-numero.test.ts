@@ -140,3 +140,64 @@ describe('WhatsApp rechaza después (131026: no tiene WhatsApp)', () => {
     }
   });
 });
+
+describe('GSG reenvía el pedido después de pasarlo al segundo número (15/12)', () => {
+  it('el reenvío idéntico no vuelve al principal: el cliente da su ubicación desde el segundo y GSG no recibe «inaccesible»', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      sinWhatsApp(e, PRINCIPAL);
+      await e.api.post('/api/v1/entregas', pedido());
+      await e.trabajar();
+      expect((await pedidoGuardado(e)).phone).toBe(`51${SEGUNDO}`);
+
+      // GSG reintenta (p. ej. tras un timeout) con los mismos datos.
+      const r = await e.api.post<{ telefonosCorregidos: unknown[]; repetidas: string[]; creadas: unknown[] }>('/api/v1/entregas', pedido());
+      expect(r.status).toBe(200);
+      expect(r.body.creadas).toHaveLength(0);
+      expect(r.body.repetidas).toContain('DOS-1');
+      expect(r.body.telefonosCorregidos).toBeUndefined();
+      expect((await pedidoGuardado(e)).phone).toBe(`51${SEGUNDO}`);
+
+      await e.trabajar();
+      await e.contesta(SEGUNDO, { pin: { lat: -12.05, lng: -77.03 } });
+      await e.trabajar();
+      expect((await pedidoGuardado(e)).ubicacionEstado).toBe('recibida');
+      expect(e.textosA(SEGUNDO).some((t) => /Ubicación registrada/.test(t))).toBe(true);
+      expect(e.textosA(SEGUNDO).some((t) => /ubicación de recojo/.test(t))).toBe(false);
+      expect(e.mensajesA(PRINCIPAL)).toHaveLength(0);
+      expect(problemasAGsg(e)).not.toContain('numero_inaccesible');
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('el reenvío sin telefono2 tampoco vuelve al principal descartado', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      sinWhatsApp(e, PRINCIPAL);
+      await e.api.post('/api/v1/entregas', pedido());
+      await e.trabajar();
+      const r = await e.api.post<{ telefonosCorregidos: unknown[] }>('/api/v1/entregas', pedido({ telefono2: undefined }));
+      expect(r.body.telefonosCorregidos).toBeUndefined();
+      expect((await pedidoGuardado(e)).phone).toBe(`51${SEGUNDO}`);
+    } finally {
+      await e.cerrar();
+    }
+  });
+
+  it('si GSG manda un número principal distinto, sí es una corrección (como siempre)', async () => {
+    const e = await crearEscenarioEntregas();
+    try {
+      sinWhatsApp(e, PRINCIPAL);
+      await e.api.post('/api/v1/entregas', pedido());
+      await e.trabajar();
+      const r = await e.api.post<{ telefonosCorregidos: Array<{ ahora: string }> }>('/api/v1/entregas', pedido({ telefono: '987600333' }));
+      expect(r.body.telefonosCorregidos.map((t) => t.ahora)).toEqual(['51987600333']);
+      expect((await pedidoGuardado(e)).phone).toBe('51987600333');
+      await e.trabajar();
+      expect(e.mensajesA('987600333').length).toBeGreaterThan(0);
+    } finally {
+      await e.cerrar();
+    }
+  });
+});

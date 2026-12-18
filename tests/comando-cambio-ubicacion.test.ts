@@ -100,6 +100,8 @@ describe('«proceder cambio de ubicación»', () => {
   it('desde el chat de GSG (un motorizado de GSG): igual, y la API devuelve lo que hizo', async () => {
     const e = await crearEscenarioEntregas({ agente: true, arranque: TARDE });
     try {
+      // La API 4 se prueba con el filtro de mensajes de GSG apagado (la vuelta atras); el filtro esta en tests/filtro-mensajes-gsg.test.ts.
+      await e.entregas.guardarAjustes({ filtroMensajesGsg: false });
       await clienteMandoOtraTarde(e);
       const r = await e.api.post<{ ok: boolean; estado: string; comando?: { resultado: string } }>('/api/v1/chat', {
         tracking: TRACKING,

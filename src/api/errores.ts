@@ -24,6 +24,7 @@ export type CodigoError =
   | 'CLAVE_INVALIDA'
   | 'CLAVE_REVOCADA'
   | 'SIN_PERMISO'
+  | 'MENSAJES_GSG_FILTRADOS'
   | 'TIENDA_SUSPENDIDA'
   | 'RUTA_NO_EXISTE'
   | 'NO_EXISTE'
@@ -110,6 +111,7 @@ export const CATALOGO_ERRORES: Record<CodigoError, EntradaCatalogo> = {
   CLAVE_REVOCADA: { status: 401, significa: 'La clave de API fue revocada.', queHacer: 'Pide una clave nueva a un administrador.' },
   PAGO_REQUERIDO: { status: 402, significa: 'La membresía está vencida o no incluye esta función.', queHacer: 'Renueva o amplía la membresía; `ir` dice dónde.' },
   SIN_PERMISO: { status: 403, significa: 'La clave o la cuenta no tiene permiso para esto.', queHacer: 'Pide a un administrador el permiso que indica el mensaje.' },
+  MENSAJES_GSG_FILTRADOS: { status: 403, significa: 'GSG no envía plantillas ni ubicaciones a los clientes: el filtro de mensajes de GSG está encendido. Un texto o un archivo sí se recibe y queda en la bandeja de GSGchat.', queHacer: 'No reintentes. Manda texto o un archivo (queda en la bandeja y una persona lo envía), o los datos (POST /api/v1/entregas, POST /api/v1/rutas/estado) y GSGchat le escribe al cliente.' },
   TIENDA_SUSPENDIDA: { status: 403, significa: 'La tienda está suspendida.', queHacer: 'Habla con quien administra las tiendas.' },
   RUTA_NO_EXISTE: { status: 404, significa: 'No existe esa ruta.', queHacer: 'Revisa la dirección y el método en /api/v1/openapi.json.' },
   NO_EXISTE: { status: 404, significa: 'Lo que se pide no existe (o ya no).', queHacer: 'Revisa el identificador.' },

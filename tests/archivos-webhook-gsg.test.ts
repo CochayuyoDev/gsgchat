@@ -30,6 +30,8 @@ let base = '';
 
 beforeAll(async () => {
   e = await crearEscenarioEntregas({ confirmarLista: true });
+  // La API 4 se prueba con el filtro de mensajes de GSG apagado (la vuelta atras); el filtro esta en tests/filtro-mensajes-gsg.test.ts.
+  await e.entregas.guardarAjustes({ filtroMensajesGsg: false });
   lectura = generarClaveApi();
   escritura = generarClaveApi();
   await e.repos.claves.crear({ nombre: 'GSG lee', hash: hashClaveApi(lectura), prefijo: prefijoDeClave(lectura), creadaPor: null, permisos: ['entregas:gestionar', 'conversaciones:leer'] });

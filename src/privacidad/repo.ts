@@ -205,6 +205,7 @@ export function crearPrivacidadRepo(pool: Pool): PrivacidadRepo {
         const porNumero: Array<[string, string]> = [
           ['chat_archives', 'phone'],
           ['mensajes_gsg', 'phone'],
+          ['mensajes_gsg_retenidos', 'phone'],
           ['chat_etiquetas', 'phone'],
           ['chat_etiquetas_eventos', 'phone'],
           ['chat_etiquetas_lote_chats', 'phone'],

@@ -378,6 +378,11 @@ export async function registerAdminRoutes(app: FastifyInstance, deps: AdminDeps)
         if (r.gsgCola && r.gsgCola.fallido > 0) avisos.push({ tipo: 'gsg_cola', nivel: 'warn', texto: `${r.gsgCola.fallido} reporte${r.gsgCola.fallido === 1 ? '' : 's'} que GSG no aceptó`, href: '/hoy', n: r.gsgCola.fallido });
       }
     }
+    // La bandeja de mensajes de GSG (11/12): lo que GSG mando para un cliente no sale hasta que alguien lo envia.
+    if (repos.mensajesGsgRetenidos) {
+      const n = (await repos.mensajesGsgRetenidos.contar().catch(() => null))?.pendiente ?? 0;
+      if (n > 0) avisos.push({ tipo: 'mensajes_gsg', nivel: 'warn', texto: `${n} mensaje${n === 1 ? '' : 's'} de GSG espera${n === 1 ? '' : 'n'} a que lo${n === 1 ? '' : 's'} envíes al cliente`, href: '/mensajes-gsg', n });
+    }
     // Lo que GSG mando y no se pudo leer, y el cierre del dia con lo de aqui
     // (src/rutas/gsg-extras.ts): un 422 silencioso es un pedido perdido.
     try {

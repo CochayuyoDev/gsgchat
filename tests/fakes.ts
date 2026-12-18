@@ -51,6 +51,7 @@ import { createFakeRutas, type FakeRutas } from './fakes-rutas.js';
 import { crearProcesosEnMemoria } from '../src/procesos/repo-memoria.js';
 import { crearReportadosEnMemoria } from '../src/entregas/reportados.js';
 import { crearMensajesGsgEnMemoria } from '../src/db/mensajes-gsg.js';
+import { crearMensajesGsgRetenidosEnMemoria } from '../src/db/mensajes-gsg-retenidos.js';
 import { crearChatEtiquetasEnMemoria } from '../src/db/chat-etiquetas.js';
 import { crearFlujoDisposicionEnMemoria } from '../src/db/flujo-disposicion.js';
 import { crearDecisionesEnMemoria, type DecisionesEnMemoria } from '../src/db/decisiones-memoria.js';
@@ -374,6 +375,7 @@ export function createFakeRepos(overrides: Partial<NumberState> = {}): FakeRepos
     reportados: crearReportadosEnMemoria(),
     flujoDisposicion: crearFlujoDisposicionEnMemoria(),
     mensajesGsg: crearMensajesGsgEnMemoria(),
+    mensajesGsgRetenidos: crearMensajesGsgRetenidosEnMemoria(),
     // Los mensajes de los repos falsos, con el telefono de su contacto (sin grupos).
     chatEtiquetas: crearChatEtiquetasEnMemoria(() => {
       const porId = new Map([...contactsByPhone.values()].map((c) => [c.id, c]));

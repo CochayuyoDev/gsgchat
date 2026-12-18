@@ -54,11 +54,16 @@ export async function registerRutasGsgRoutes(app: FastifyInstance, deps: DepsRut
       ids.push(r.id);
       void r.procesado;
     }
+    // Una lista no es todo o nada: lo que no se pudo leer vuelve aparte, con su motivo (no se reintenta: se corrige).
+    const n = leido.rechazados.length;
     return reply.code(202).send({
       ok: true,
       recibidos: ids.length,
       eventos: ids,
-      detalle: `${ids.length === 1 ? 'Aviso recibido' : `${ids.length} avisos recibidos`}: se procesa${ids.length === 1 ? '' : 'n'} al momento. El resultado queda en GSGchat → Nuestra API → Webhook de rutas.`,
+      rechazados: leido.rechazados,
+      detalle:
+        `${ids.length === 1 ? 'Aviso recibido' : `${ids.length} avisos recibidos`}: se procesa${ids.length === 1 ? '' : 'n'} al momento. El resultado queda en GSGchat → Nuestra API → Webhook de rutas.` +
+        (n ? ` ${n} aviso${n === 1 ? '' : 's'} de la lista no se ${n === 1 ? 'pudo' : 'pudieron'} leer (ver «rechazados»): corrígelo${n === 1 ? '' : 's'} y mándalo${n === 1 ? '' : 's'} de nuevo.` : ''),
     });
   });
 
@@ -94,7 +99,7 @@ export async function registerRutasGsgRoutes(app: FastifyInstance, deps: DepsRut
       const r = await servicio.recibir(aviso, { prueba: true });
       resultados.push({ id: r.id, ...(await r.procesado) });
     }
-    return { ok: true, resultados };
+    return { ok: true, resultados, rechazados: leido.rechazados };
   });
 
   app.post('/admin/rutas-webhook/reactivar', async (request, reply) => {

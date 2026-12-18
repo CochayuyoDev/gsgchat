@@ -176,12 +176,16 @@ export function openApi(baseUrl: string): Json {
           summary: 'Webhook de estados de rutas: GSG avisa que una ruta cambió de estado (INACTIVO cierra el chat; RECHAZADO, ENTREGADO y CANCELADO no)',
           description: [
             'Sin clave de API: la llave es el header `x-webhook-secret` (se genera en Nuestra API → Webhook de rutas; se ve una vez).',
-            'GSG manda cuatro estados. INACTIVO: el chat del pedido con ese código de ruta (su tracking, el mismo de la API 1)',
+            'Estados: los cuatro acordados el 12/11 más EN_DESPACHO y SALIDA_ANULADA. INACTIVO: el chat del pedido con ese código de ruta (su tracking, el mismo de la API 1)',
             'se cierra: no sale ningún mensaje a ese cliente, ni automático ni escrito a mano. RECHAZADO, ENTREGADO y CANCELADO:',
             'no cierran el chat; sigue la regla de 24 horas. Cualquier otro estado (p. ej. EN RUTA, cuando un operador corrige',
             'una ruta que estaba en uno de los cuatro) quiere decir que la ruta volvió a estar activa: si el chat estaba cerrado, se abre.',
             'La ruta se identifica solo por su código (el tracking). Un aviso más viejo que el último aplicado a esa ruta se ignora.',
-            'Se contesta 202 al momento y se procesa detrás; acepta un aviso o una lista (hasta 200).',
+            'Se contesta 202 al momento y se procesa detrás; acepta un aviso o una lista (hasta 200, como `[...]` o `{ "avisos": [...] }`).',
+            'Una lista no es todo o nada (11/12): lo que se lee se procesa y lo mal escrito vuelve en `rechazados` (índice, ruta, campo y motivo; no se reintenta, se corrige). Solo si no se lee ninguno, 400.',
+            'Un tracking que GSGchat no conoce también contesta 202 (queda anotado como «sin pedidos»): no se reintenta.',
+            'SALIDA_ANULADA (11/12): despacho anuló el «Check salida». Se quita el motorizado del pedido, al cliente no se le escribe y la siguiente EN_DESPACHO le vuelve a avisar (como mucho 4 avisos en todo el pedido). No cierra el chat.',
+            'EN_DESPACHO (10/12): despacho dio salida al pedido. Va con `motorizado: { nombre, telefono }` (obligatorio; si falta o no es válido, 400) y GSGchat le escribe al cliente que su pedido lo tiene el motorizado, con su nombre y número (una vez por pedido; otra si cambia el motorizado, máximo 2; dentro de la ventana de 24 h, o fuera con la plantilla aprobada `aviso_motorizado`). Con otro estado el motorizado se ignora.',
             'En la plataforma, la dirección lleva el nombre de la tienda: `/tienda/<tienda>/api/v1/rutas/estado`.',
           ].join(' '),
           parameters: [{ name: 'x-webhook-secret', in: 'header', required: true, schema: { type: 'string' } }],
@@ -196,14 +200,36 @@ export function openApi(baseUrl: string): Json {
                     ruta: { type: 'string', maxLength: 120, example: 'GSG123456', description: 'El código de ruta: el tracking del pedido (alias: idRuta, codigoRuta, rutaId)' },
                     estado: { type: 'string', maxLength: 60, example: 'INACTIVO', description: 'INACTIVO (cierra el chat), RECHAZADO, ENTREGADO o CANCELADO (no lo cierran: regla de 24 h). Cualquier otro estado (p. ej. EN RUTA) = la ruta volvió a estar activa: abre el chat si estaba cerrado.' },
                     fecha: { type: 'string', format: 'date-time', example: '2026-11-12T15:30:00-05:00', description: 'Cuándo cambió (opcional; por defecto, al recibirlo)' },
+                    motorizado: {
+                      type: 'object',
+                      description: 'Solo con EN_DESPACHO, y ahí obligatorio: quién lleva el pedido (alias: motorizadoNombre y telefonoMotorizado sueltos)',
+                      required: ['nombre', 'telefono'],
+                      properties: {
+                        nombre: { type: 'string', minLength: 1, maxLength: 60, example: 'Kevin', description: 'Una línea, solo letras y signos simples: sin enlaces ni símbolos' },
+                        telefono: { type: 'string', example: '999999999', description: 'Celular de 9 dígitos que empieza en 9 (se acepta con 51 o +51)' },
+                      },
+                    },
                   },
                 },
               },
             },
           },
           responses: {
-            202: json({ type: 'object', properties: { ok: { type: 'boolean' }, recibidos: { type: 'integer' }, eventos: { type: 'array', items: { type: 'integer' } }, detalle: { type: 'string' } } }),
-            400: error('El aviso no se entiende (VALIDACION): `detalles` dice el campo'),
+            202: json({
+              type: 'object',
+              properties: {
+                ok: { type: 'boolean' },
+                recibidos: { type: 'integer' },
+                eventos: { type: 'array', items: { type: 'integer' } },
+                rechazados: {
+                  type: 'array',
+                  description: 'Los avisos de la lista que no se pudieron leer (no se procesaron): corregirlos y mandarlos de nuevo',
+                  items: { type: 'object', properties: { indice: { type: 'integer' }, ruta: { type: 'string', nullable: true }, campo: { type: 'string', example: 'avisos[3].motorizado.telefono' }, error: { type: 'string' } } },
+                },
+                detalle: { type: 'string' },
+              },
+            }),
+            400: error('El aviso no se entiende (VALIDACION): `detalles` dice el campo. En una lista, solo si no se lee ninguno'),
             401: error('Falta x-webhook-secret o no es el vigente (SECRETO_INVALIDO)'),
             503: error('Todavía no se generó el secreto (SIN_CONFIGURAR)'),
           },
@@ -395,8 +421,9 @@ export function openApi(baseUrl: string): Json {
       '/chat': {
         post: {
           tags: ['conversaciones'],
-          summary: 'API 4 (POST): recibir un mensaje que escribe un usuario de GSG',
+          summary: 'API 4 (POST): recibir un mensaje que escribe un usuario de GSG (desde el 11/12 queda en la bandeja de GSGchat: 202 retenido)',
           description: [
+            'CON FILTRO (11/12): con el filtro de mensajes de GSG encendido (de fábrica) el mensaje NO sale por WhatsApp: queda en la bandeja «Mensajes de GSG» de GSGchat y una persona lo revisa y se lo envía al cliente (o lo descarta). Responde 202 `{ ok: true, estado: "retenido", retenidoId, duplicado: false }`; un reintento con el mismo `idExterno` responde 200 con `duplicado: true` (y `estado` dice si ya se envió o se descartó). Basta la clave de GSG con `entregas:gestionar`. «proceder cambio de ubicación» no es un mensaje al cliente: sigue funcionando igual. Lo de abajo vale con el filtro apagado.',
             'Un usuario de GSG (p. ej. el motorizado) escribe en el chat de un tracking: GSG manda el tracking, el texto, quien lo escribio y el id que GSG le puso al mensaje. GSGchat lo envia por WhatsApp al numero de ese pedido (el telefono no se manda), lo guarda en el chat firmado como una persona con el usuario y el rol de GSG, y el bot se calla en ese chat hasta que alguien lo reactive.',
             'Con `idExterno`, un reintento de GSG no se manda dos veces: responde 200 con `duplicado: true` y no escribe al cliente. Un mismo `idExterno` con otro tracking responde 409.',
             'Pasa por las mismas guardas de WhatsApp que `POST /mensajes` (ventana de 24 h con la API de Meta, bajas): la respuesta dice si salio (200), si quedo bloqueado (202, con el motivo) o si fallo (502). En 202 y 502 no se apunta el `idExterno`, asi que el mismo mensaje se puede reintentar.',
@@ -434,7 +461,8 @@ export function openApi(baseUrl: string): Json {
           } } } },
           responses: {
             200: json(ref('EnvioOk'), 'Salio por WhatsApp (o ya habia salido: `duplicado: true`)'),
-            202: json(ref('EnvioBloqueado'), 'Una guarda lo freno; el motivo dice cual (p. ej. la ventana de 24 h esta cerrada)'),
+            202: json(ref('EnvioBloqueado'), 'Con el filtro encendido: quedo en la bandeja de GSGchat (`estado: "retenido"`, `retenidoId`). Con el filtro apagado: una guarda lo freno; el motivo dice cual (p. ej. la ventana de 24 h esta cerrada)'),
+            403: error('La clave no tiene `mensajes:enviar` y el filtro esta apagado (SIN_PERMISO)'),
             400: error('Falta el tracking, el idExterno, el usuario o el texto/media; o el fichero de media no se pudo bajar, pesa mas de 16 MB o no es del tipo que dice'),
             404: error('No hay ningun pedido con ese tracking'),
             409: error('El idExterno ya se uso con otro tracking, o ese mensaje se esta enviando ahora mismo'),
@@ -460,7 +488,7 @@ export function openApi(baseUrl: string): Json {
       '/send-message': {
         post: {
           tags: ['conversaciones'],
-          summary: 'Escribirle al cliente desde GSG (alias de POST /chat: `chat_id` es el tracking)',
+          summary: 'Escribirle al cliente desde GSG (alias de POST /chat: `chat_id` es el tracking; con el filtro, queda en la bandeja como POST /chat)',
           description: 'Igual que `POST /chat`, con `chat_id` en lugar de `tracking`: mismas guardas, mismo `idExterno` anti-duplicados y mismas respuestas (200, 202, 502).',
           ...permiso('mensajes:enviar'),
           requestBody: { required: true, content: { 'application/json': { schema: {
@@ -475,7 +503,8 @@ export function openApi(baseUrl: string): Json {
           } } } },
           responses: {
             200: json(ref('EnvioOk'), 'Salio por WhatsApp (o ya habia salido: `duplicado: true`)'),
-            202: json(ref('EnvioBloqueado'), 'Una guarda lo freno; el motivo dice cual'),
+            202: json(ref('EnvioBloqueado'), 'Con el filtro encendido: quedo en la bandeja de GSGchat (`estado: "retenido"`). Con el filtro apagado: una guarda lo freno; el motivo dice cual'),
+            403: error('La clave no tiene `mensajes:enviar` y el filtro esta apagado (SIN_PERMISO)'),
             400: error('Faltan datos'),
             404: error('No hay ningun pedido con ese tracking'),
             409: error('El idExterno ya se uso con otro tracking, o se esta enviando ahora mismo'),

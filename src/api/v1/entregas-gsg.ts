@@ -486,6 +486,19 @@ export async function registerApiEntregasGsg(app: FastifyInstance, deps: ApiEntr
     const delDia: Entrega[] = deps.repo ? await deps.repo.listar({ dia: entregas.diaDeHoy(), limit: 5000 }).catch(() => [] as Entrega[]) : [];
     // Segundo numero (pedido del dueño, 12/11): el principal no sirve y el telefono2 si → se usa el segundo.
     const pasadosAlSegundo = new Map<string, { anterior: string; nuevo: string; motivo: string }>();
+    /**
+     * Si `phone` es el número principal que GSGchat ya descartó en este pedido
+     * al pasarlo a su segundo número (marca `segundoNumero` de la bitácora) y
+     * GSG no manda un segundo número distinto del que ya se usa.
+     */
+    const esElPrincipalDescartado = async (e: Entrega, phone: string, telefono2: unknown): Promise<boolean> => {
+      if (!deps.repo) return false;
+      const eventos = await deps.repo.eventos(e.id, 500).catch(() => []);
+      const paso = eventos.find((ev) => ev.payload?.segundoNumero === true && ev.payload?.nuevo === e.phone);
+      if (!paso || paso.payload?.anterior !== phone) return false;
+      const segundo = String(telefono2 ?? '').trim();
+      return !segundo || entregas.normalizarTelefono(segundo) === e.phone;
+    };
     for (const p of lectura) {
       const crudo = p as unknown as Record<string, unknown>;
       const segundo = String(p.telefono2 ?? '').trim();
@@ -528,6 +541,16 @@ export async function registerApiEntregasGsg(app: FastifyInstance, deps: ApiEntr
       // lo cancelo tras el «sin WhatsApp»), el reenvio con otro numero lo reabre.
       const vivo = delDia.find((e) => e.estado !== 'cancelada' && mismoTracking(e));
       const cancelado = vivo ? undefined : delDia.find((e) => e.estado === 'cancelada' && e.ubicacionEstado === 'pendiente' && e.phone !== phone && mismoTracking(e));
+      if (vivo && vivo.phone !== phone && (await esElPrincipalDescartado(vivo, phone, p.telefono2))) {
+        // GSG reenvía el pedido tal cual (un reintento) y GSGchat ya lo había
+        // pasado a su segundo número porque el principal no es accesible: no
+        // es una corrección. Volver al principal dejaría al cliente sin poder
+        // dar su ubicación desde el número al que ya se le escribió.
+        (p as { telefono: string | number }).telefono = vivo.phone;
+        vistos.set(k, vivo.phone);
+        aceptados.push(p);
+        continue;
+      }
       const otro = vivo && vivo.phone !== phone ? vivo : cancelado;
       if (otro) {
         // El mismo tracking de hoy con otro telefono: GSG corrigio el numero

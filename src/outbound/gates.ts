@@ -115,6 +115,8 @@ export type GateCode =
   | 'rhythm'
   // regla del dueño en «Solo lo de GSG»: un texto del modelo nunca sale a un cliente
   | 'regla_gsg'
+  // filtro de mensajes de GSG: GSG ya no le escribe al cliente (ver src/api/v1/filtro-mensajes-gsg.ts)
+  | 'filtro_gsg'
   // "De este me encargo yo": con el bot callado en el chat, lo automatico no sale
   | 'bot_pausado'
   // webhook de estados de rutas: la ruta del cliente esta inactiva y su chat cerrado (src/rutas-gsg)

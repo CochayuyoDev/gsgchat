@@ -425,7 +425,11 @@ Lo que hay que hacer en la base al desplegarlo: `docs/MIGRACIONES-ETIQUETAS.md`.
 El sistema de rutas de GSG avisa a GSGchat cuando una ruta cambia de estado. Se configura y se ve en
 **Nuestra API → Webhook de rutas** (dirección, secreto, prueba, rutas con chats cerrados y bitácora).
 
-**Los estados (acordado con GSG, 12/11).** GSG manda solo cuatro:
+> **Ojo (Luis, 11/12):** este envío nunca se construyó del lado de GSG. Hasta que GSG lo construya, ningún chat se
+> cierra por `INACTIVO`. GSG lo construye completo: los cuatro estados de abajo más `EN_DESPACHO` y
+> `SALIDA_ANULADA` (ver «EN_DESPACHO: el aviso con los datos del motorizado»).
+
+**Los estados (acordado con GSG, 12/11).** Los cuatro de siempre:
 
 | Estado | Qué hace con el chat |
 |---|---|
@@ -510,6 +514,106 @@ Michelin…».
 - La respuesta del `PATCH` trae `avisoCliente: { enviado, cambios, motivo }`, y la de la API 1, `avisosCambio`.
 
 Código: `src/entregas/aviso-cambio.ts`.
+
+## Filtro de mensajes de GSG y aviso del motorizado (10/12)
+
+GSG ya no le escribe al cliente. GSG manda **datos** y GSGchat es el único que redacta y envía los mensajes por
+WhatsApp. Así el motorizado no escribe: solo hace falta que GSG nos dé sus datos cuando el pedido sale.
+
+### El filtro
+
+Es un ajuste de Pedidos GSG, `filtroMensajesGsg`, que viene **encendido** de fábrica. Encendido:
+
+Lo que GSG manda **para el cliente** no se pierde ni sale solo: se queda en la bandeja **Mensajes de GSG**
+(menú Operación → Mensajes de GSG, `/mensajes-gsg`) y una persona de GSGchat lo revisa, lo corrige si hace falta y
+pulsa «Enviar al cliente» (sale firmado por ella, no por GSG), o lo descarta (11/12).
+
+| Puerta | Qué pasa |
+|---|---|
+| API 4: `POST /api/v1/chat` y `POST /api/v1/send-message` | 202 `{ ok: true, estado: "retenido", retenidoId, duplicado: false }`. Queda en la bandeja, no sale. |
+| `POST /api/v1/mensajes` con la clave de GSG (la que tiene `entregas:gestionar`) | Texto o archivo: 202 `retenido`, igual. Plantilla o ubicación: 403 `MENSAJES_GSG_FILTRADOS`. Las demás claves (Stoky, scripts) siguen igual. |
+| «proceder cambio de ubicación» por la API 4 | No es un mensaje al cliente: sigue funcionando como siempre. |
+| La IA operadora con la clave de GSG | Entra por las mismas rutas con la misma identidad: queda en la bandeja igual. |
+| Cualquier envío con emisor «gsg» (la última puerta, el emisor) | No sale: `filtro_gsg`. Es la red por si una puerta nueva se saltara la bandeja. |
+
+- Un reintento de GSG con el mismo `idExterno` (o la misma `Idempotency-Key` en `/api/v1/mensajes`) no se apunta dos
+  veces: responde 200 con `duplicado: true` y `estado` (`retenido`, `enviado` o `descartado`).
+- Un archivo (`media` por URL o base64) se baja al llegar y se guarda: el enlace de GSG puede caducar antes de que
+  alguien lo envíe.
+- El paquete de permisos de GSG ya no trae `mensajes:enviar`, y «Poner al día» no se lo vuelve a dar. Con el filtro
+  encendido no hace falta: `entregas:gestionar` basta para **dejar** un mensaje en la bandeja (permiso alterno de la
+  ruta). Con el filtro apagado vuelve a hacer falta `mensajes:enviar`.
+- Cada mensaje apartado se anota en la actividad (`gsg.mensajeRetenido`, como mucho uno por minuto y ruta, sin datos
+  del cliente); enviarlo o descartarlo también (`gsg.mensajeRetenidoEnviado`, `gsg.mensajeRetenidoDescartado`).
+- `GET /admin/gsg/filtro-mensajes` dice si está encendido, cuántos llegaron, el último y cuántos esperan
+  (`pendientes`). La campana y el globo del menú avisan mientras haya alguno por enviar.
+- La bandeja: `GET /admin/gsg/mensajes-retenidos?estado=pendiente|enviado|descartado`,
+  `POST /admin/gsg/mensajes-retenidos/:id/enviar` (`{ texto }` opcional, el corregido) y `…/:id/descartar`. Dos
+  personas que pulsan «Enviar» a la vez no lo mandan dos veces (409). Si no sale, vuelve a «por enviar» con el motivo.
+- Tabla `mensajes_gsg_retenidos` (migración 022). Pedir borrar los datos de un cliente también borra los suyos.
+- Todo lo demás de GSG sigue igual: la API 1 y la 2, el historial (API 3), el webhook de rutas y lo que GSGchat le
+  reporta a GSG.
+- **Vuelta atrás:** apagar el ajuste (solo un administrador; queda en la actividad como cualquier cambio de ajustes).
+  La API 4 vuelve a funcionar como antes. A la clave hay que volver a darle `mensajes:enviar` a mano. Lo que ya
+  estaba en la bandeja se queda ahí hasta que alguien lo envíe o lo descarte.
+- Pausar la suscripción de webhooks que GSG usaba para seguir los mensajes (`mensaje.estado`) es una acción del panel
+  (Webhooks), no de código.
+
+### EN_DESPACHO: el aviso con los datos del motorizado
+
+Cuando despacho de GSG da salida al pedido, GSG manda por el webhook de rutas el estado `EN_DESPACHO` con el motorizado:
+
+```json
+{ "ruta": "GSG-E-231471", "estado": "EN_DESPACHO", "fecha": "2026-12-10T15:30:00-05:00",
+  "motorizado": { "nombre": "Kevin", "telefono": "999999999" } }
+```
+
+Y GSGchat le escribe al cliente (texto editable `avisoMotorizado` en Pedidos GSG → Textos):
+
+> ¡Hola Ana! Tu pedido GSG-E-231471 ya lo tiene el motorizado. Te dejo sus datos: Kevin, número de contacto: +51 999 999 999. Llega hoy de 2 de la tarde a 6 de la noche.
+
+(El horario es el que GSG mandó en el pedido; sin él, el general de Pedidos GSG.)
+
+- Solo con `EN_DESPACHO`: GSG solo da datos de los pedidos que están en despacho. Con `EN_DESPACHO` el motorizado es
+  **obligatorio** (400 si falta o no es válido). Con otro estado, si viene, se ignora.
+- Validación (el nombre va tal cual en un WhatsApp): nombre de 1 a 60 caracteres, una línea, sin enlaces ni símbolos;
+  celular de 9 dígitos que empieza en 9 (se acepta con 51 o +51). También se aceptan `motorizadoNombre` y
+  `telefonoMotorizado` sueltos.
+- El motorizado se guarda en el pedido (`datosEnvio.motorizadoNombre` y `telefonoMotorizado`): lo usan el cierre,
+  UBI REGISTRADA y el «cambio de ubicación» tarde.
+- **Una vez por pedido.** El mismo motorizado otra vez no se repite; si GSG cambia de motorizado sale un aviso
+  corregido; como mucho **2** por pedido.
+- Dentro de la **ventana de 24 h** sale como texto. Fuera, solo con la plantilla de Meta `aviso_motorizado` aprobada
+  (`{{1}}` nombre, `{{2}}` pedido, `{{3}}` motorizado, `{{4}}` su número); sin ella no se le escribe y queda anotado por qué.
+- Solo sale si el cliente ya **registró su ubicación** (paso 11 del flujo). Si todavía no, no se le escribe y queda
+  anotado; el motorizado sí se guarda y el siguiente `EN_DESPACHO` de GSG le avisa.
+- No sale si el número del motorizado es el del cliente, si el pedido ya terminó o si la ruta está inactiva.
+- Sale aunque el cliente ya recibió UBI REGISTRADA: el silencio después de UBI REGISTRADA es para lo automático.
+- Cada intento queda en la bitácora del pedido (salga o no, con el motivo) y el resumen en la del webhook de rutas.
+- En GSG, `EN_DESPACHO` es la confirmación del **«Check salida»** (despacho registra la salida hacia el motorizado),
+  no un estado de su tracking. `EN RUTA` lo marca el motorizado más tarde y no se usa para avisar (Luis, 11/12).
+
+**`SALIDA_ANULADA` (Luis, 11/12).** Si despacho anula el «Check salida», GSG manda
+`{ "ruta": "<tracking>", "estado": "SALIDA_ANULADA", "fecha": "<hora real>" }`, sin motorizado:
+
+- Se quita el motorizado del pedido y queda anotado en su bitácora. **Al cliente no se le escribe.**
+- La siguiente `EN_DESPACHO` le vuelve a avisar, aunque sea el mismo motorizado: los avisos se cuentan desde la última
+  anulación. Para que un ir y venir no le llene el chat, como mucho **4** avisos en todo el pedido.
+- No cierra el chat (es un estado «activa»). Una anulación con `fecha` más vieja que la última salida se ignora.
+
+**Listas del «Check salida».** GSG confirma hasta 100 rutas de una vez y las manda en una llamada
+(`[...]` o `{ "avisos": [...] }`, hasta 200). No es todo o nada: lo que se lee se procesa y lo mal escrito vuelve en
+`rechazados` con su índice, su ruta, el campo y el motivo (`avisos[3].motorizado.telefono`). Esos no se reintentan:
+se corrigen y se mandan de nuevo. Solo si no se lee ninguno, la llamada es un 400.
+
+**Qué reintentar.** `202` no (tampoco con un tracking que GSGchat no conoce: queda anotado como «sin pedidos»);
+`400`, `401` y `503` no (hay que corregir algo); otro `5xx` o un error de red, sí, con espera creciente. Reintentar
+es seguro: el mismo aviso otra vez no le repite el mensaje al cliente. Los avisos de una misma ruta se procesan de
+uno en uno, en el orden de llegada (también si la ruta viene repetida en una lista).
+
+Código: `src/api/v1/filtro-mensajes-gsg.ts` (el filtro y la bandeja), `src/db/mensajes-gsg-retenidos.ts`,
+`src/web/mensajes-gsg-page.ts`, `src/entregas/regla-gsg.ts` (el emisor), `src/entregas/aviso-motorizado.ts`
+y `leerMotorizado` en `src/rutas-gsg/servicio.ts`. Pruebas: `tests/filtro-mensajes-gsg.test.ts`.
 
 ## Dónde está cada cosa
 

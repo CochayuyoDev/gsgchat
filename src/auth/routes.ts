@@ -58,6 +58,13 @@ declare module 'fastify' {
   interface FastifyContextConfig {
     /** El permiso que exige una ruta de /api/v1. Sin el, basta con entrar. */
     permiso?: Permiso;
+    /**
+     * Otro permiso que tambien abre la ruta. Lo usa la entrada de mensajes de
+     * GSG: con `entregas:gestionar` la clave de GSG puede DEJAR un mensaje en
+     * la bandeja, y el filtro (src/api/v1/filtro-mensajes-gsg.ts) decide si
+     * de verdad puede pasar.
+     */
+    permisoAlterno?: Permiso;
   }
 }
 
@@ -116,7 +123,7 @@ export function secretoDeSesion(config: Config): string {
   return createHmac('sha256', config.TRACKING_SECRET).update('sesion-de-usuario').digest('hex');
 }
 
-const PAGINAS_PRIVADAS = ['/conexion-gsg', '/api-gsgchat', '/panel', '/chat', '/rutas', '/setup', '/manual', '/soporte', '/entregas', '/hoy', '/numeros', '/guardados', '/envio-automatico', '/entrenamiento', '/tiendas', '/cuentas', '/mapa', '/salud', '/automatizacion-gsg', '/fiabilidad', '/embudo-chats'];
+const PAGINAS_PRIVADAS = ['/conexion-gsg', '/api-gsgchat', '/panel', '/chat', '/rutas', '/setup', '/manual', '/soporte', '/entregas', '/hoy', '/numeros', '/guardados', '/envio-automatico', '/entrenamiento', '/tiendas', '/cuentas', '/mapa', '/salud', '/automatizacion-gsg', '/fiabilidad', '/embudo-chats', '/mensajes-gsg'];
 
 /** Lo que solo toca una persona con rol admin: nunca una clave de API. */
 const SOLO_ADMIN_PERSONA = ['/admin/usuarios', '/admin/claves-api', '/admin/actividad', '/admin/codigos-conexion', '/admin/membresia', '/admin/tiendas'];
@@ -315,7 +322,8 @@ export async function registerAuth(app: FastifyInstance, deps: AuthDeps): Promis
         return reply.code(401).send(cuerpoError(motivo?.cuerpo.codigo ?? 'CLAVE_INVALIDA', 'no autorizado: manda tu clave de API en la cabecera `X-API-Key: <clave>`'));
       }
       const permiso = request.routeOptions?.config?.permiso;
-      if (permiso && !tienePermiso(request.usuario.permisos, permiso)) {
+      const alterno = request.routeOptions?.config?.permisoAlterno;
+      if (permiso && !tienePermiso(request.usuario.permisos, permiso) && !(alterno && tienePermiso(request.usuario.permisos, alterno))) {
         return reply.code(403).send(cuerpoError('SIN_PERMISO', `esta clave no tiene el permiso "${permiso}"`));
       }
       return;

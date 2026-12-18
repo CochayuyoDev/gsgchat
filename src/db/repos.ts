@@ -34,6 +34,7 @@ import { createEntregasRepo, type EntregasRepo } from '../entregas/repo.js';
 import { createProcesosRepo, type ProcesosRepo } from '../procesos/repo.js';
 import { crearReportadosRepo, type ReportadosRepo } from '../entregas/reportados.js';
 import { crearMensajesGsgRepo, type MensajesGsgRepo } from './mensajes-gsg.js';
+import { crearMensajesGsgRetenidosRepo, type MensajesGsgRetenidosRepo } from './mensajes-gsg-retenidos.js';
 import { crearPrivacidadRepo, type PrivacidadRepo } from '../privacidad/repo.js';
 import { crearChatEtiquetasRepo, type ChatEtiquetasRepo } from './chat-etiquetas.js';
 import { crearFlujoDisposicionRepo, type FlujoDisposicionRepo } from './flujo-disposicion.js';
@@ -652,6 +653,8 @@ export interface Repos {
   reportados?: ReportadosRepo;
   /** Los mensajes que escribe un usuario de GSG, con su id para no duplicar (migracion 012). Ver src/db/mensajes-gsg.ts. */
   mensajesGsg?: MensajesGsgRepo;
+  /** La bandeja de mensajes de GSG: lo que GSG manda para el cliente y una persona envia (migracion 022). Ver src/db/mensajes-gsg-retenidos.ts. */
+  mensajesGsgRetenidos?: MensajesGsgRetenidosRepo;
   /** Las etiquetas que la IA pone a las conversaciones del dia en Chats (migracion 013). Ver src/chat/etiquetar.ts. */
   chatEtiquetas?: ChatEtiquetasRepo;
   /** Donde dejo cada cuadro del flujo de Inicio el administrador (tabla settings). Ver src/db/flujo-disposicion.ts. */
@@ -2089,6 +2092,7 @@ export function createRepos(pool: Pool): Repos {
     entregas: createEntregasRepo(pool),
     reportados: crearReportadosRepo(pool),
     mensajesGsg: crearMensajesGsgRepo(pool),
+    mensajesGsgRetenidos: crearMensajesGsgRetenidosRepo(pool),
     chatEtiquetas: crearChatEtiquetasRepo(pool),
     flujoDisposicion: crearFlujoDisposicionRepo(pool),
     privacidad: crearPrivacidadRepo(pool),
