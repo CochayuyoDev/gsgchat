@@ -106,6 +106,9 @@ import {
   variablesPlantillaEntrega,
 } from './textos.js';
 import { MAX_FIRST_MESSAGE } from './repo.js';
+
+/** El primer mensaje lo arma siempre GSGchat; el `firstMessage` guardado de GSG no se usa (17/12). */
+const PRIMER_MENSAJE_DE_GSG_APAGADO = true;
 import type { ComoEntrego, DatosEnvio, Entrega, EntregasRepo, EstadoEntrega, EstadoMensaje, EventoEntrega, Motorizado, NuevoMotorizado, PatchEntrega, PatchMotorizado, ViaMensaje } from './repo.js';
 import { datosEnvioDeCrudo, fusionarDatosEnvio } from './datos-envio.js';
 import { desenlaceDeEnvio, esperaDelReintento, MENSAJE_EN_CURSO, MENSAJE_REINTENTABLE, motivoLegible, REINTENTOS_POR_DEFECTO, vistaMensaje, type Desenlace, type ReintentosMensaje, type VistaMensaje } from './primer-mensaje.js';
@@ -4660,6 +4663,14 @@ ${lista}
    * `yaEsElPrimero`: quien llama ya lo comprobo.
    */
   function primerMensajeDeGsg(pedidos: Entrega[], yaEsElPrimero = false): string | null {
+    // Apagado (Luis, 17/12): el primer mensaje lo arma siempre GSGchat con su
+    // texto editable y los datos ACTUALES del pedido. El `firstMessage` que GSG
+    // mandaba venia de la plantilla del app del motorizado («Soy {{motorizado}}
+    // de la empresa…») y quedaba congelado: un reintento o un cambio de numero
+    // repetia el nombre, el telefono y el motorizado de cuando entro el pedido.
+    // GSG ya no lo manda (cliente-gsgcorp-back #216); esto cubre los pedidos
+    // que lo traen guardado. Para volver a usarlo basta con quitar esta linea.
+    if (PRIMER_MENSAJE_DE_GSG_APAGADO) return null;
     const aunSinPrimero = (e: Entrega) => ['pendiente', 'encolado', 'reintentando', 'enviando'].includes(e.mensajeEstado ?? 'no_aplica');
     if (!yaEsElPrimero && !pedidos.every(aunSinPrimero)) return null;
     const textos = pedidos.map((e) => e.datosEnvio?.firstMessage?.trim() || null);
